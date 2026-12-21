@@ -129,7 +129,7 @@ func listCmd(args []string) error {
 		return err
 	}
 	sessions, err := ccsock.ListSessionsIn(accounts)
-	sessions = ccsock.CurrentSessions(sessions)
+	sessions = ccsock.OnePerProcess(sessions)
 	if err != nil {
 		if len(sessions) == 0 {
 			return err

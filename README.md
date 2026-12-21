@@ -99,7 +99,7 @@ when it is given the `Session`, or has the account in `Client.Accounts`.
 
 `ListSessionsIn` returns every entry on disk. An agent shown to two accounts by the
 `shim` package has one in each, and a PID that is in use again can still have an entry
-of its earlier process. `CurrentSessions` leaves one for each process. Lookups by
+of its earlier process. `OnePerProcess` leaves one for each process. Lookups by
 name or session id already do that.
 
 ### Verifying a remembered PID

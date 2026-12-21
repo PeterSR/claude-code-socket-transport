@@ -85,8 +85,9 @@ func loginOrZero(l *multiaccount.Login) Login {
 	return Login{AccountUUID: l.AccountUUID, OrganizationUUID: l.OrganizationUUID}
 }
 
-// accountInDir describes a config directory that is not a named account. Only the directory is asked about, so nothing else in the environment may
-// choose an account.
+// accountInDir describes a config directory that is not a named account. Only
+// the directory is asked about, so nothing else in the environment may choose
+// an account.
 func accountInDir(in multiaccount.Inputs, dir string) Account {
 	acc := Account{ConfigDir: dir}
 	in.Env = map[string]string{multiaccount.EnvConfigDir: dir}

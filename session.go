@@ -137,7 +137,7 @@ func ListSessions() ([]Session, error) { return listSessions(nil) }
 //
 // It returns what is on disk: a shim that is shown to two accounts has an entry
 // in each, and an entry of an earlier process can still be there under a PID
-// that is in use again. CurrentSessions leaves one entry for each process.
+// that is in use again. OnePerProcess leaves one entry for each process.
 //
 // When some accounts cannot be read, the sessions of the others are returned
 // together with the error.
@@ -145,13 +145,14 @@ func ListSessionsIn(accounts []Account) ([]Session, error) {
 	return listSessions(accounts)
 }
 
-// CurrentSessions returns the sessions with one entry for each process. Of
+// OnePerProcess returns the sessions with one entry for each process. Of
 // several accounts that have an entry for the same PID, those that another
 // process wrote earlier are dropped, where the platform can tell, and copies of
-// one entry become the one that was updated last. The order is kept.
+// one entry become the one that was updated last. The order is kept. It does not
+// check that a process is still running: see Session.Running and Reachable.
 //
 // The lookups by name and session id do this themselves.
-func CurrentSessions(sessions []Session) []Session {
+func OnePerProcess(sessions []Session) []Session {
 	type process struct {
 		pid int
 		// The same PID in another container is another process.
@@ -402,7 +403,7 @@ func findSessions(accounts []Account, match func(Session) bool) ([]Session, erro
 	var out []Session
 	// Before matching: an entry left under a PID that is in use again answers to
 	// an old name, and its socket now belongs to someone else.
-	for _, s := range CurrentSessions(sessions) {
+	for _, s := range OnePerProcess(sessions) {
 		if match(s) {
 			out = append(out, s)
 		}

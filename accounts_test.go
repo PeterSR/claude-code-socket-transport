@@ -333,7 +333,7 @@ func TestLookupsWithOneProcessInTwoAccounts(t *testing.T) {
 	if s, err := c.FindBySessionID("s1"); err != nil || s.Name != "bot" {
 		t.Errorf("by session id: %v %+v", err, s)
 	}
-	if all, _ := ListSessionsIn(c.Accounts); len(all) != 2 || len(CurrentSessions(all)) != 1 {
+	if all, _ := ListSessionsIn(c.Accounts); len(all) != 2 || len(OnePerProcess(all)) != 1 {
 		t.Errorf("listed: %+v", all)
 	}
 }
@@ -357,12 +357,12 @@ func TestLookupsPassOverAReusedPID(t *testing.T) {
 	}
 }
 
-func TestCurrentSessionsKeepsOtherContainers(t *testing.T) {
+func TestOnePerProcessKeepsOtherContainers(t *testing.T) {
 	in := func(domain, start, id string) Session {
 		return Session{PID: os.Getpid(), ProcStart: start, SessionID: id, Raw: map[string]any{"pidDomain": domain}}
 	}
 	token, _ := ProcessStartToken(os.Getpid())
-	got := CurrentSessions([]Session{in("here", token, "a"), in("there", "7", "b"), in("there", "8", "c")})
+	got := OnePerProcess([]Session{in("here", token, "a"), in("there", "7", "b"), in("there", "8", "c")})
 	if len(got) != 3 {
 		t.Errorf("%+v", got)
 	}
@@ -401,6 +401,21 @@ func TestSessionOutlivesASwitch(t *testing.T) {
 	must(t, os.Remove(def))
 	must(t, os.Symlink(filepath.Join(home, ".claude-personal"), def))
 	if _, err := os.Stat(got[0].File); err != nil {
+		t.Error(err)
+	}
+}
+
+// TestSendDespiteAnUnreadableAccount: a session without a key, such as a shim,
+// can be reached while another account cannot be read.
+func TestSendDespiteAnUnreadableAccount(t *testing.T) {
+	_, dirs := accountHome(t, "work", "personal")
+	inbox := newFakeInbox(t)
+	writeSession(t, dirs["work"], os.Getpid(), "s1", "w", inbox.path, 1)
+	// A file where the directory should be cannot be listed, for any user.
+	must(t, os.Remove(dirs["personal"]))
+	must(t, os.WriteFile(dirs["personal"], nil, 0o600))
+	c := &Client{Accounts: mustAccounts(t)}
+	if _, err := c.SendToName(context.Background(), "w", Message{Text: "hi"}); err != nil {
 		t.Error(err)
 	}
 }
