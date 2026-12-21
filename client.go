@@ -165,6 +165,18 @@ func (c *Client) SendToSocket(ctx context.Context, socketPath string, m Message)
 // with the same PID is passed over.
 func (c *Client) FindByPID(pid int) (Session, error) { return findByPID(c.Accounts, pid) }
 
+// FindByPIDForSession is the package function FindByPIDForSession over
+// c.Accounts.
+func (c *Client) FindByPIDForSession(pid int, sessionID string) (Session, error) {
+	return findByPIDForSession(c.Accounts, pid, sessionID)
+}
+
+// FindByPIDForProcess is the package function FindByPIDForProcess over
+// c.Accounts.
+func (c *Client) FindByPIDForProcess(pid int, procStart string) (Session, error) {
+	return findByPIDForProcess(c.Accounts, pid, procStart)
+}
+
 // FindBySessionID is the package function FindBySessionID over c.Accounts.
 func (c *Client) FindBySessionID(sessionID string) (Session, error) {
 	return findBySessionID(c.Accounts, sessionID, c.probeTimeout())

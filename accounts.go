@@ -16,13 +16,18 @@ type Account struct {
 	Name string
 	// ConfigDir is the account's config directory.
 	ConfigDir string
+	// Login is who was signed in there when Accounts read it, by Claude Code's
+	// own ids. It is the zero Login when nobody was, or when that is not known.
+	// Name is only a local alias, so compare logins to tell whether accounts on
+	// two machines, or two directories here, are the same one.
+	Login multiaccount.Login
 }
 
 // Accounts returns the accounts to look for sessions in, for ListSessionsIn,
 // Client.Accounts and the shim package.
 //
-// Without names it returns every account that can be read, each login once,
-// and $CLAUDE_CONFIG_DIR as well when that is a directory of its own. With
+// Without names it returns every account that can be read, each directory
+// once, and $CLAUDE_CONFIG_DIR as well when that is a directory of its own. With
 // names it returns those, in that order; a name that does not exist is an
 // error, so a typo does not look like an account with no sessions.
 //
@@ -40,12 +45,35 @@ func Accounts(names ...string) ([]Account, error) {
 	}
 	out := make([]Account, 0, len(found)+1)
 	for _, a := range found {
-		out = append(out, Account{Name: a.Name, ConfigDir: a.ConfigDir})
+		out = append(out, Account{Name: a.Name, ConfigDir: a.ConfigDir, Login: loginOrZero(a.Login)})
 	}
 	if d := os.Getenv("CLAUDE_CONFIG_DIR"); d != "" && len(names) == 0 && !holdsDir(out, d) {
-		out = append(out, Account{ConfigDir: d})
+		out = append(out, Account{ConfigDir: d, Login: loginInDir(in, d)})
 	}
 	return out, nil
+}
+
+func loginOrZero(l *multiaccount.Login) multiaccount.Login {
+	if l == nil {
+		return multiaccount.Login{}
+	}
+	return *l
+}
+
+// loginInDir is the login of a config directory that is not a named account.
+// Only the directory is asked about, so nothing else in the environment may
+// choose an account.
+func loginInDir(in multiaccount.Inputs, dir string) multiaccount.Login {
+	in.Env = map[string]string{multiaccount.EnvConfigDir: dir}
+	res, err := multiaccount.Resolve(in, multiaccount.ResolveOptions{})
+	if err != nil {
+		return multiaccount.Login{}
+	}
+	l, err := multiaccount.LoginFor(in, res)
+	if err != nil {
+		return multiaccount.Login{}
+	}
+	return loginOrZero(l)
 }
 
 func holdsDir(accounts []Account, dir string) bool {

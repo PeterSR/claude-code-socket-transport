@@ -100,7 +100,7 @@ type failure struct {
 // Spec is one shim to keep running.
 type Spec struct {
 	Name    string // shown in ListAgents; also the key
-	CWD     string // shown as the session's working directory
+	CWD     string // passed to Args, and registered as the session's working directory
 	Status  string // shown in ListAgents: busy, idle, shell or waiting
 	Started int64  // unix ms the agent started, shown as "started ... ago"; 0 keeps the shim's own
 	// Bridge is the agent's Remote Control id, if it is a Claude Code

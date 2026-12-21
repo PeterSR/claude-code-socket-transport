@@ -196,3 +196,56 @@ func TestSendUsesTheSessionsOwnToken(t *testing.T) {
 		}
 	}
 }
+
+// TestVerifiedLookupsCoverAccounts: a caller that remembered a process finds it
+// in any account, also when another holds an old entry for the same PID.
+func TestVerifiedLookupsCoverAccounts(t *testing.T) {
+	_, dirs := accountHome(t, "default", "work", "personal")
+	writeSessionWithProcStart(t, dirs["personal"], 4242, "old", "100")
+	writeSessionWithProcStart(t, dirs["work"], 4242, "current", "200")
+	c := &Client{Accounts: mustAccounts(t)}
+	if s, err := c.FindByPIDForProcess(4242, "200"); err != nil || s.Account.Name != "work" {
+		t.Errorf("by process: %v %+v", err, s)
+	}
+	if s, err := c.FindByPIDForSession(4242, "current"); err != nil || s.Account.Name != "work" {
+		t.Errorf("by session: %v %+v", err, s)
+	}
+	for _, start := range []string{"300", ""} {
+		if _, err := c.FindByPIDForProcess(4242, start); !errors.Is(err, ErrNotFound) {
+			t.Errorf("start %q: got %v, want ErrNotFound", start, err)
+		}
+	}
+	// without accounts only the current directory counts, as before
+	if _, err := FindByPIDForProcess(4242, "200"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("package function: %v", err)
+	}
+}
+
+func TestAccountsCarryTheLogin(t *testing.T) {
+	home, _ := accountHome(t, "default", "work", "twin", "empty")
+	write := func(path, account, org string) {
+		must(t, os.WriteFile(path, []byte(`{"oauthAccount":{"accountUuid":"`+account+`","organizationUuid":"`+org+`"}}`), 0o600))
+	}
+	write(filepath.Join(home, ".claude.json"), "acc-1", "org-1")
+	write(filepath.Join(home, ".claude-work", ".claude.json"), "acc-1", "org-2")
+	write(filepath.Join(home, ".claude-twin", ".claude.json"), "acc-1", "org-2")
+	other := t.TempDir()
+	write(filepath.Join(other, ".claude.json"), "acc-3", "org-3")
+	t.Setenv("CLAUDE_CONFIG_DIR", other)
+	// a name in the environment does not decide whose directory this is
+	t.Setenv("CLAUDE_CODE_MULTI_ACCOUNT", "work")
+
+	got := map[string]string{}
+	for _, a := range mustAccounts(t) {
+		got[a.Name] = a.Login.AccountUUID + "/" + a.Login.OrganizationUUID
+	}
+	want := map[string]string{"default": "acc-1/org-1", "work": "acc-1/org-2", "twin": "acc-1/org-2", "empty": "/", "": "acc-3/org-3"}
+	for name, login := range want {
+		if got[name] != login {
+			t.Errorf("%q: got %q, want %q", name, got[name], login)
+		}
+	}
+	if len(got) != len(want) {
+		t.Errorf("each directory once, also with the same login: %v", got)
+	}
+}

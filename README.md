@@ -85,7 +85,11 @@ msgID, err := client.SendToName(ctx, "api-worker", msg)
 `Accounts` finds them as the
 [claude-code-multi-account spec](https://github.com/PeterSR/claude-code-multi-account-spec)
 describes: `~/.claude` is `default` and `~/.claude-work` is `work`. Two names for the
-same login count once.
+same directory count once.
+
+A name is a local alias. `Account.Login` holds Claude Code's own account and
+organization ids, so compare that to tell whether two directories, or accounts on
+two machines, are the same login. It is the zero value when nobody is signed in.
 
 A session's inbox token is stored in its own account. The client finds it there
 when it is given the `Session`, or has the account in `Client.Accounts`.

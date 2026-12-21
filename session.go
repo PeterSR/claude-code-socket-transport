@@ -284,12 +284,32 @@ func epochMS(m map[string]any, k string) time.Time {
 func FindByPID(pid int) (Session, error) { return findByPID(nil, pid) }
 
 func findByPID(accounts []Account, pid int) (Session, error) {
-	matches, err := findSessions(accounts, func(s Session) bool { return s.PID == pid })
+	return findByPIDWhere(accounts, pid, func(Session) bool { return true }, "")
+}
+
+// findByPIDWhere is findByPID among the entries that ok accepts. An entry it
+// rejects does not hide one in another account. rejected says what was wrong
+// when there were only such entries.
+func findByPIDWhere(accounts []Account, pid int, ok func(Session) bool, rejected string) (Session, error) {
+	hadOther := false
+	matches, err := findSessions(accounts, func(s Session) bool {
+		if s.PID != pid {
+			return false
+		}
+		if !ok(s) {
+			hadOther = true
+			return false
+		}
+		return true
+	})
 	if err != nil {
 		return Session{}, err
 	}
 	switch len(matches) {
 	case 0:
+		if hadOther {
+			return Session{}, fmt.Errorf("%w with pid %d: %s", ErrNotFound, pid, rejected)
+		}
 		return Session{}, fmt.Errorf("%w with pid %d", ErrNotFound, pid)
 	case 1:
 		return matches[0], nil
@@ -328,14 +348,11 @@ func findSessions(accounts []Account, match func(Session) bool) ([]Session, erro
 // confirms it still carries the expected session id, so a PID recycled onto
 // an unrelated process cannot be mistaken for the session the caller meant.
 func FindByPIDForSession(pid int, sessionID string) (Session, error) {
-	s, err := FindByPID(pid)
-	if err != nil {
-		return Session{}, err
-	}
-	if !s.Verify(sessionID) {
-		return Session{}, fmt.Errorf("%w with pid %d: entry carries a different session id", ErrNotFound, pid)
-	}
-	return s, nil
+	return findByPIDForSession(nil, pid, sessionID)
+}
+
+func findByPIDForSession(accounts []Account, pid int, sessionID string) (Session, error) {
+	return findByPIDWhere(accounts, pid, func(s Session) bool { return s.Verify(sessionID) }, "entry carries a different session id")
 }
 
 // MatchesProcess reports whether this entry belongs to the process that
@@ -361,14 +378,11 @@ func (s Session) MatchesProcess(procStart string) bool {
 // your own records rather than from the session itself, since a /clear changes
 // the session's ID without changing its process. See MatchesProcess.
 func FindByPIDForProcess(pid int, procStart string) (Session, error) {
-	s, err := FindByPID(pid)
-	if err != nil {
-		return Session{}, err
-	}
-	if !s.MatchesProcess(procStart) {
-		return Session{}, fmt.Errorf("%w with pid %d: entry belongs to a different process", ErrNotFound, pid)
-	}
-	return s, nil
+	return findByPIDForProcess(nil, pid, procStart)
+}
+
+func findByPIDForProcess(accounts []Account, pid int, procStart string) (Session, error) {
+	return findByPIDWhere(accounts, pid, func(s Session) bool { return s.MatchesProcess(procStart) }, "entry belongs to a different process")
 }
 
 // FindBySessionID returns the registered session with the given session UUID.
