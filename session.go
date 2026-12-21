@@ -131,15 +131,79 @@ func (s Session) Reachable(timeout time.Duration) bool {
 func ListSessions() ([]Session, error) { return listSessions(nil) }
 
 // ListSessionsIn is ListSessions over the given accounts, usually from
-// Accounts. Each session carries the account it was found in.
+// Accounts. Each session carries the account it was found in. As everywhere in
+// this package, nil means the one directory ConfigDir names, and an empty list
+// means no accounts.
+//
+// It returns what is on disk: a shim that is shown to two accounts has an entry
+// in each, and an entry of an earlier process can still be there under a PID
+// that is in use again. CurrentSessions leaves one entry for each process.
 //
 // When some accounts cannot be read, the sessions of the others are returned
 // together with the error.
 func ListSessionsIn(accounts []Account) ([]Session, error) {
-	if accounts == nil {
-		accounts = []Account{}
-	}
 	return listSessions(accounts)
+}
+
+// CurrentSessions returns the sessions with one entry for each process. Of
+// several accounts that have an entry for the same PID, those that another
+// process wrote earlier are dropped, where the platform can tell, and copies of
+// one entry become the one that was updated last. The order is kept.
+//
+// The lookups by name and session id do this themselves.
+func CurrentSessions(sessions []Session) []Session {
+	type process struct {
+		pid int
+		// The same PID in another container is another process.
+		domain string
+	}
+	of := func(s Session) process { return process{s.PID, str(s.Raw, "pidDomain")} }
+	groups := map[process][]int{}
+	for i, s := range sessions {
+		groups[of(s)] = append(groups[of(s)], i)
+	}
+	drop := map[int]bool{}
+	for p, group := range groups {
+		if len(group) == 1 {
+			continue
+		}
+		if token, err := ProcessStartToken(p.pid); err == nil {
+			// Without a match this process is none of them, or not one of ours.
+			if slices.ContainsFunc(group, func(i int) bool { return sessions[i].MatchesProcess(token) }) {
+				for _, i := range group {
+					drop[i] = !sessions[i].MatchesProcess(token)
+				}
+			}
+		}
+		for n, i := range group {
+			for _, j := range group[n+1:] {
+				if drop[i] || drop[j] || !sameProcess(sessions[i], sessions[j]) {
+					continue
+				}
+				if sessions[j].UpdatedAt.After(sessions[i].UpdatedAt) {
+					drop[i] = true
+				} else {
+					drop[j] = true
+				}
+			}
+		}
+	}
+	out := make([]Session, 0, len(sessions))
+	for i, s := range sessions {
+		if !drop[i] {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// sameProcess reports whether two entries with the same PID are copies written
+// by one process.
+func sameProcess(a, b Session) bool {
+	if a.ProcStart != "" && b.ProcStart != "" {
+		return a.ProcStart == b.ProcStart
+	}
+	return a.SessionID != "" && a.SessionID == b.SessionID && a.SocketPath == b.SocketPath
 }
 
 // listSessions reads the accounts, or the directory ConfigDir names when
@@ -154,6 +218,11 @@ func listSessions(accounts []Account) ([]Session, error) {
 	var seen []os.FileInfo
 	for _, a := range accounts {
 		dir := a.SessionsDir()
+		// ~/.claude can be switched to another account while a caller holds a
+		// Session, whose key is found next to its File.
+		if real, err := filepath.EvalSymlinks(dir); err == nil {
+			dir = real
+		}
 		// Two accounts can share one sessions directory through a link.
 		if fi, err := os.Stat(dir); err == nil {
 			if slices.ContainsFunc(seen, func(s os.FileInfo) bool { return os.SameFile(s, fi) }) {
@@ -331,7 +400,9 @@ func findByPIDWhere(accounts []Account, pid int, ok func(Session) bool, rejected
 func findSessions(accounts []Account, match func(Session) bool) ([]Session, error) {
 	sessions, err := listSessions(accounts)
 	var out []Session
-	for _, s := range sessions {
+	// Before matching: an entry left under a PID that is in use again answers to
+	// an old name, and its socket now belongs to someone else.
+	for _, s := range CurrentSessions(sessions) {
 		if match(s) {
 			out = append(out, s)
 		}

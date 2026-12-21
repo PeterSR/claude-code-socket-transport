@@ -411,6 +411,9 @@ func TestPoolShowsShimsInSeveralAccounts(t *testing.T) {
 		pool.Reconcile([]Spec{{Name: "bot", CWD: "/x", Status: status}})
 		waitFor(t, "both copies to be "+status, func() bool { return statuses() == "work:bot:"+status+" personal:bot:"+status })
 	}
+	if s, err := (&ccsock.Client{Accounts: accounts}).FindByName("bot"); err != nil || !IsShim(s) {
+		t.Errorf("a shim in two accounts, by name: %v %+v", err, s)
+	}
 	if len(shimEntries(t)) != 0 {
 		t.Error("registered in the current directory, which is not one of the accounts")
 	}

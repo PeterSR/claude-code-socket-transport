@@ -128,12 +128,8 @@ func listCmd(args []string) error {
 	if err != nil {
 		return err
 	}
-	var sessions []ccsock.Session
-	if accounts == nil {
-		sessions, err = ccsock.ListSessions()
-	} else {
-		sessions, err = ccsock.ListSessionsIn(accounts)
-	}
+	sessions, err := ccsock.ListSessionsIn(accounts)
+	sessions = ccsock.CurrentSessions(sessions)
 	if err != nil {
 		if len(sessions) == 0 {
 			return err

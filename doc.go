@@ -19,6 +19,10 @@
 //	})
 //
 // Discovery, auth-token lookup, and the wire encoding are handled for you.
+// A machine can have several Claude Code accounts, each with a config directory
+// and sessions of its own. The functions here read one directory. Give the
+// result of Accounts to ListSessionsIn or Client.Accounts to reach them all.
+//
 // See Client for the configurable form, and Inbox if you want delivery receipts.
 //
 // The package builds under GOOS=windows for sending only. Listen refuses there,

@@ -64,12 +64,13 @@ func LookupToken(socketPath string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return lookupToken([]string{dir}, socketPath)
+	return lookupToken([]string{dir}, socketPath, deadOwner)
 }
 
 // lookupToken is LookupToken over several sessions directories. A directory
-// that cannot be read matters only when no other one holds a token.
-func lookupToken(dirs []string, socketPath string) (string, error) {
+// that cannot be read matters only when no other one holds a token. Keys that
+// rank below min are ignored.
+func lookupToken(dirs []string, socketPath string, min int) (string, error) {
 	suffix, err := keyFileSuffix(socketPath)
 	if err != nil {
 		return "", err
@@ -86,7 +87,7 @@ func lookupToken(dirs []string, socketPath string) (string, error) {
 		if err != nil && firstErr == nil {
 			firstErr = err
 		}
-		if rank > bestRank {
+		if rank >= min && rank > bestRank {
 			bestToken, bestRank = token, rank
 		}
 	}
@@ -149,21 +150,27 @@ func readKeyFile(path string) (keyFile, error) {
 	return kf, nil
 }
 
-// rankKeyOwner scores how much a key file's owning process corroborates it:
-// 2 alive with a matching start token, 1 alive but unverifiable, 0 gone.
+// The ranks rankKeyOwner gives.
+const (
+	deadOwner     = 0 // gone, or the PID is another process now
+	liveOwner     = 1 // alive but unverifiable
+	verifiedOwner = 2 // alive with a matching start token
+)
+
+// rankKeyOwner scores how much a key file's owning process corroborates it.
 func rankKeyOwner(pid int, procStart string) int {
 	if pid <= 1 || !processAlive(pid) {
-		return 0
+		return deadOwner
 	}
 	if procStart == "" {
-		return 1
+		return liveOwner
 	}
 	actual, err := processStartToken(pid)
 	if err != nil {
-		return 1
+		return liveOwner
 	}
 	if actual == procStart {
-		return 2
+		return verifiedOwner
 	}
-	return 0
+	return deadOwner
 }

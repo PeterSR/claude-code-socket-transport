@@ -59,6 +59,9 @@ func TestAccounts(t *testing.T) {
 	if got := accountNames(mustAccounts(t, "work", "default")); got != "work,default" {
 		t.Errorf("named: %s", got)
 	}
+	if got := accountNames(mustAccounts(t, []string{}...)); got != "default,personal,work" {
+		t.Errorf("an empty list is every account: %s", got)
+	}
 	if _, err := Accounts("wrok"); err == nil {
 		t.Error("a name that does not exist must be an error")
 	}
@@ -95,7 +98,7 @@ func TestListSessionsIn(t *testing.T) {
 	if got, _ := ListSessionsIn(mustAccounts(t, "work")); len(got) != 1 || got[0].PID != 301 {
 		t.Errorf("one account: %+v", got)
 	}
-	if got, err := ListSessionsIn(nil); err != nil || len(got) != 0 {
+	if got, err := ListSessionsIn([]Account{}); err != nil || len(got) != 0 {
 		t.Errorf("no accounts: %v %+v", err, got)
 	}
 	// unchanged for a caller that names none: only ~/.claude
@@ -303,5 +306,101 @@ func TestAccountsWithManagedHomes(t *testing.T) {
 			t.Errorf("active %s, pinned to a home: %+v", active.name, got)
 		}
 		os.Unsetenv("CLAUDE_CONFIG_DIR")
+	}
+}
+
+func TestListSessionsInNilIsTheCurrentDirectory(t *testing.T) {
+	home, dirs := accountHome(t, "default", "work")
+	writeSession(t, dirs["work"], 301, "s301", "w", "/x/1.sock", 1)
+	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(home, ".claude-work"))
+	if got, err := ListSessionsIn(nil); err != nil || len(got) != 1 {
+		t.Errorf("%v %+v", err, got)
+	}
+}
+
+// TestLookupsWithOneProcessInTwoAccounts covers a shim, which has an entry in
+// every account it is shown to.
+func TestLookupsWithOneProcessInTwoAccounts(t *testing.T) {
+	_, dirs := accountHome(t, "work", "personal")
+	inbox := newFakeInbox(t)
+	for _, d := range dirs {
+		writeSession(t, d, os.Getpid(), "s1", "bot", inbox.path, 1)
+	}
+	c := &Client{Accounts: mustAccounts(t)}
+	if s, err := c.FindByName("bot"); err != nil || s.SessionID != "s1" {
+		t.Errorf("by name: %v %+v", err, s)
+	}
+	if s, err := c.FindBySessionID("s1"); err != nil || s.Name != "bot" {
+		t.Errorf("by session id: %v %+v", err, s)
+	}
+	if all, _ := ListSessionsIn(c.Accounts); len(all) != 2 || len(CurrentSessions(all)) != 1 {
+		t.Errorf("listed: %+v", all)
+	}
+}
+
+// TestLookupsPassOverAReusedPID: the socket path is made from the PID, so the
+// entry an earlier process left in another account seems to be reachable.
+func TestLookupsPassOverAReusedPID(t *testing.T) {
+	_, dirs := accountHome(t, "work", "personal")
+	token, err := ProcessStartToken(os.Getpid())
+	if err != nil {
+		t.Skip("no process start tokens on this platform:", err)
+	}
+	writeSessionWithProcStart(t, dirs["personal"], os.Getpid(), "old", "not this process")
+	writeSessionWithProcStart(t, dirs["work"], os.Getpid(), "current", token)
+	c := &Client{Accounts: mustAccounts(t)}
+	if s, err := c.FindBySessionID("old"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("the earlier process: %v %+v", err, s)
+	}
+	if s, err := c.FindBySessionID("current"); err != nil || s.Account.Name != "work" {
+		t.Errorf("the current one: %v %+v", err, s)
+	}
+}
+
+func TestCurrentSessionsKeepsOtherContainers(t *testing.T) {
+	in := func(domain, start, id string) Session {
+		return Session{PID: os.Getpid(), ProcStart: start, SessionID: id, Raw: map[string]any{"pidDomain": domain}}
+	}
+	token, _ := ProcessStartToken(os.Getpid())
+	got := CurrentSessions([]Session{in("here", token, "a"), in("there", "7", "b"), in("there", "8", "c")})
+	if len(got) != 3 {
+		t.Errorf("%+v", got)
+	}
+}
+
+// TestTokenOfADeadProcessInAnotherAccount: without a key of its own a session
+// gets no token, rather than one that an earlier owner of the socket path left.
+func TestTokenOfADeadProcessInAnotherAccount(t *testing.T) {
+	_, dirs := accountHome(t, "work", "personal")
+	inbox := newFakeInbox(t)
+	writeSession(t, dirs["work"], os.Getpid(), "s1", "w", inbox.path, 1)
+	writeKeyFile(t, dirs["personal"], os.Getpid(), inbox.path, "0123456789abcdef0123456789abcdef", "not this process")
+	c := &Client{Accounts: mustAccounts(t)}
+	s, err := c.FindByName("w")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tok, err := c.resolveToken(s.SocketPath, filepath.Dir(s.File)); err != nil || tok != "" {
+		t.Errorf("token %q, %v", tok, err)
+	}
+}
+
+// TestSessionOutlivesASwitch: a Session found through ~/.claude keeps pointing
+// at the account it was found in.
+func TestSessionOutlivesASwitch(t *testing.T) {
+	home, dirs := accountHome(t, "work", "personal")
+	def := filepath.Join(home, ".claude")
+	if err := os.Symlink(filepath.Join(home, ".claude-work"), def); err != nil {
+		t.Skip("no links:", err)
+	}
+	writeSession(t, dirs["work"], 301, "s301", "w", "/x/1.sock", 1)
+	got, err := ListSessions()
+	if err != nil || len(got) != 1 {
+		t.Fatalf("%v %+v", err, got)
+	}
+	must(t, os.Remove(def))
+	must(t, os.Symlink(filepath.Join(home, ".claude-personal"), def))
+	if _, err := os.Stat(got[0].File); err != nil {
+		t.Error(err)
 	}
 }

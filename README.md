@@ -97,6 +97,11 @@ A session's inbox token is stored in its own account. The client finds it there
 when it is given the `Session`, or has the account in `Client.Accounts`.
 `LookupToken` still reads one directory.
 
+`ListSessionsIn` returns every entry on disk. An agent shown to two accounts by the
+`shim` package has one in each, and a PID that is in use again can still have an entry
+of its earlier process. `CurrentSessions` leaves one for each process. Lookups by
+name or session id already do that.
+
 ### Verifying a remembered PID
 
 `FindByPID` trusts the registry: whatever is registered under that PID comes

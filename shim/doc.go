@@ -31,4 +31,7 @@
 // The registry format and the socket protocol are not a public Claude Code
 // interface; see the parent package. IsShim tells a shim's registry entry from
 // a real session's, and Sweep removes entries left by shims that were killed.
+//
+// To show the agents to the sessions of several accounts, set Options.Accounts
+// and call SweepIn with the same list.
 package shim

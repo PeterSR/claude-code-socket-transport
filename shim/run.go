@@ -198,7 +198,10 @@ func registryDirs() ([]string, error) {
 		if err != nil {
 			return nil, err
 		}
-		return []string{dir}, os.MkdirAll(dir, 0o700)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return nil, err
+		}
+		return []string{resolved(dir)}, nil
 	}
 	var configDirs, out []string
 	if err := json.Unmarshal([]byte(list), &configDirs); err != nil {
@@ -211,12 +214,21 @@ func registryDirs() ([]string, error) {
 			errs = append(errs, err)
 			continue
 		}
-		out = append(out, dir)
+		out = append(out, resolved(dir))
 	}
 	if len(out) == 0 {
 		return nil, fmt.Errorf("shim: no account to register in: %w", errors.Join(errs...))
 	}
 	return out, nil
+}
+
+// resolved is dir without links, so that the shim removes its entry where it
+// wrote it, also when ~/.claude has been switched to another account since.
+func resolved(dir string) string {
+	if real, err := filepath.EvalSymlinks(dir); err == nil {
+		return real
+	}
+	return dir
 }
 
 // registry is the shim's entry in Claude Code's session registry, one copy in
@@ -370,7 +382,7 @@ func Sweep() {
 }
 
 // SweepIn is Sweep over the given accounts. Call it with the Accounts the Pool
-// is given.
+// is given; nil is the one directory ccsock.ConfigDir names, as it is there.
 func SweepIn(accounts []ccsock.Account) {
 	all, _ := ccsock.ListSessionsIn(accounts)
 	sweep(all)

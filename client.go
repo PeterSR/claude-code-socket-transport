@@ -312,7 +312,7 @@ func (c *Client) resolveToken(socketPath, dir string) (string, error) {
 	}
 	if dir != "" {
 		// The session says where it registered, whatever account that is.
-		if tok, err := lookupToken([]string{dir}, socketPath); err == nil && tok != "" {
+		if tok, err := lookupToken([]string{dir}, socketPath, deadOwner); err == nil && tok != "" {
 			return tok, nil
 		}
 	}
@@ -324,7 +324,13 @@ func (c *Client) resolveToken(socketPath, dir string) (string, error) {
 	for i, a := range accounts {
 		dirs[i] = a.SessionsDir()
 	}
-	return lookupToken(dirs, socketPath)
+	min := deadOwner
+	if dir != "" {
+		// The session has no key of its own. One that a dead process left in
+		// another account is not the session's.
+		min = liveOwner
+	}
+	return lookupToken(dirs, socketPath, min)
 }
 
 // Probe reports whether something is listening on a socket path. It is the

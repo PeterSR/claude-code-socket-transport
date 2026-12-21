@@ -25,14 +25,24 @@ type Account struct {
 	// own ids. It is the zero Login when nobody was, or when that is not known.
 	// Name is only a local alias, so compare logins to tell whether accounts on
 	// two machines, or two directories here, are the same one.
-	Login multiaccount.Login
+	Login Login
+}
+
+// Login says who is signed in to an account, by Claude Code's own ids. One
+// person's account can belong to several organizations, each with limits of its
+// own, so both are needed. Two logins are the same when they are ==.
+type Login struct {
+	AccountUUID      string
+	OrganizationUUID string
 }
 
 // Accounts returns the accounts to look for sessions in, for ListSessionsIn,
 // Client.Accounts and the shim package.
 //
-// Without names it returns every account that can be read, each directory
-// once, and $CLAUDE_CONFIG_DIR as well when that is a directory of its own. With
+// Without names, also when the list is empty, it returns every account that can
+// be read, each directory once, and $CLAUDE_CONFIG_DIR as well when that is a
+// directory of its own. A name that leads nowhere and a managed home without a
+// name are left out. With
 // names it returns those, in that order; a name that does not exist is an
 // error, so a typo does not look like an account with no sessions. Besides a
 // name it takes the id of a managed home, or a login as
@@ -47,6 +57,9 @@ func Accounts(names ...string) ([]Account, error) {
 	if err != nil {
 		return nil, fmt.Errorf("ccsock: finding accounts: %w", err)
 	}
+	if len(names) == 0 {
+		names = nil // an empty list would select nothing
+	}
 	found, err := multiaccount.SelectAccounts(in, names)
 	if err != nil {
 		return nil, fmt.Errorf("ccsock: finding accounts: %w", err)
@@ -60,32 +73,34 @@ func Accounts(names ...string) ([]Account, error) {
 		out = append(out, acc)
 	}
 	if d := os.Getenv("CLAUDE_CONFIG_DIR"); d != "" && len(names) == 0 && !holdsDir(out, d) {
-		out = append(out, Account{ConfigDir: d, Login: loginInDir(in, d)})
+		out = append(out, accountInDir(in, d))
 	}
 	return out, nil
 }
 
-func loginOrZero(l *multiaccount.Login) multiaccount.Login {
+func loginOrZero(l *multiaccount.Login) Login {
 	if l == nil {
-		return multiaccount.Login{}
+		return Login{}
 	}
-	return *l
+	return Login{AccountUUID: l.AccountUUID, OrganizationUUID: l.OrganizationUUID}
 }
 
-// loginInDir is the login of a config directory that is not a named account.
-// Only the directory is asked about, so nothing else in the environment may
+// accountInDir describes a config directory that is not a named account. Only the directory is asked about, so nothing else in the environment may
 // choose an account.
-func loginInDir(in multiaccount.Inputs, dir string) multiaccount.Login {
+func accountInDir(in multiaccount.Inputs, dir string) Account {
+	acc := Account{ConfigDir: dir}
 	in.Env = map[string]string{multiaccount.EnvConfigDir: dir}
 	res, err := multiaccount.Resolve(in, multiaccount.ResolveOptions{})
 	if err != nil {
-		return multiaccount.Login{}
+		return acc
 	}
-	l, err := multiaccount.LoginFor(in, res)
-	if err != nil {
-		return multiaccount.Login{}
+	if res.Home != nil {
+		acc.Home = *res.Home
 	}
-	return loginOrZero(l)
+	if l, err := multiaccount.LoginFor(in, res); err == nil {
+		acc.Login = loginOrZero(l)
+	}
+	return acc
 }
 
 func holdsDir(accounts []Account, dir string) bool {
