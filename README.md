@@ -63,6 +63,34 @@ session ID survives a resume onto a new PID and names are not unique, so both
 prefer the reachable entry and return `ErrAmbiguous` rather than guess between
 two live candidates.
 
+### Several accounts
+
+A Claude Code account is a config directory of its own, and its sessions
+register there. The functions above read one directory: `$CLAUDE_CONFIG_DIR`, or
+`~/.claude`. To see the sessions of every account, or some of them, say which:
+
+```go
+accounts, err := ccsock.Accounts()                    // every account
+accounts, err = ccsock.Accounts("work", "personal")   // or these
+
+sessions, err := ccsock.ListSessionsIn(accounts)
+for _, s := range sessions {
+    fmt.Println(s.Account.Name, s.PID, s.Name)
+}
+
+client := &ccsock.Client{Accounts: accounts}
+msgID, err := client.SendToName(ctx, "api-worker", msg)
+```
+
+`Accounts` finds them as the
+[claude-code-multi-account spec](https://github.com/PeterSR/claude-code-multi-account-spec)
+describes: `~/.claude` is `default` and `~/.claude-work` is `work`. Two names for the
+same login count once.
+
+A session's inbox token is stored in its own account. The client finds it there
+when it is given the `Session`, or has the account in `Client.Accounts`.
+`LookupToken` still reads one directory.
+
 ### Verifying a remembered PID
 
 `FindByPID` trusts the registry: whatever is registered under that PID comes
@@ -207,7 +235,8 @@ Your program also runs the shims: when started with the arguments `Args`
 builds, it must call `shim.Run` before anything else. A `Spec` can carry the
 agent's status and start time, which ListAgents shows, and a Remote Control
 id, which makes Claude Code show the shim in place of that session's Remote
-Control row. `Options.Max` caps the number of shims (zero means no cap), and
+Control row. `Options.Accounts` shows the shims to the sessions of several
+accounts; pass the same accounts to `shim.SweepIn`. `Options.Max` caps the number of shims (zero means no cap), and
 `shim.Sweep`, called at startup, removes registry entries left by the shims of
 an owner that was killed. `ParseEnvelope` unwraps the envelope around a message
 received from a session's native SendMessage.
@@ -224,6 +253,7 @@ go build ./cmd/cc-send
 ./cc-send send --pid 4242 --name-as deploy-bot "build is green"
 ./cc-send rename --pid 4242 api-worker
 ./cc-send self
+./cc-send list --account all
 
 # --wait-receipt binds a temporary inbox, uses it as the return address, and
 # reports for 30s whether the session held, denied, expired, or delivered it

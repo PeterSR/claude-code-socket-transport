@@ -75,6 +75,9 @@ func usage() {
   cc-send rename (--pid <n> | --to <addr>) <new-name>
   cc-send self
 
+list, send and rename take --account to look beyond the current config
+directory: --account all, or names such as --account work,personal
+
 send flags:
   --priority now|next|later   queue placement (default next)
   --name-as <name>            attribute the message to this sender name
@@ -97,17 +100,45 @@ send exit codes:
 `)
 }
 
+// accountFlag adds --account to fs. The returned function gives the accounts
+// it names, nil for the current config directory alone.
+func accountFlag(fs *flag.FlagSet) func() ([]ccsock.Account, error) {
+	v := fs.String("account", "", "all, or a comma separated list of account names")
+	return func() ([]ccsock.Account, error) {
+		switch *v {
+		case "":
+			return nil, nil
+		case "all":
+			return ccsock.Accounts()
+		}
+		return ccsock.Accounts(strings.Split(*v, ",")...)
+	}
+}
+
 func listCmd(args []string) error {
 	fs := flag.NewFlagSet("list", flag.ContinueOnError)
 	asJSON := fs.Bool("json", false, "emit JSON")
 	all := fs.Bool("all", false, "include sessions whose socket does not answer")
+	account := accountFlag(fs)
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 
-	sessions, err := ccsock.ListSessions()
+	accounts, err := account()
 	if err != nil {
 		return err
+	}
+	var sessions []ccsock.Session
+	if accounts == nil {
+		sessions, err = ccsock.ListSessions()
+	} else {
+		sessions, err = ccsock.ListSessionsIn(accounts)
+	}
+	if err != nil {
+		if len(sessions) == 0 {
+			return err
+		}
+		fmt.Fprintln(os.Stderr, "cc-send:", err)
 	}
 
 	// Probe every session's socket in parallel: run serially, twenty stale
@@ -133,6 +164,7 @@ func listCmd(args []string) error {
 		CWD       string `json:"cwd"`
 		Socket    string `json:"socket"`
 		Address   string `json:"address"`
+		Account   string `json:"account,omitempty"`
 		Live      bool   `json:"live"`
 	}
 	rows := make([]row, 0, len(sessions))
@@ -143,7 +175,7 @@ func listCmd(args []string) error {
 		rows = append(rows, row{
 			PID: s.PID, SessionID: s.SessionID, Name: s.Name, Kind: s.Kind,
 			Status: s.Status, CWD: s.CWD, Socket: s.SocketPath,
-			Address: s.Address(), Live: live[i],
+			Address: s.Address(), Account: s.Account.Name, Live: live[i],
 		})
 	}
 
@@ -154,8 +186,14 @@ func listCmd(args []string) error {
 	}
 
 	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+	if accounts != nil {
+		fmt.Fprint(w, "ACCOUNT\t")
+	}
 	fmt.Fprintln(w, "PID\tLIVE\tNAME\tKIND\tSTATUS\tSESSION ID\tCWD")
 	for _, r := range rows {
+		if accounts != nil {
+			fmt.Fprintf(w, "%s\t", dash(r.Account))
+		}
 		fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%s\t%s\t%s\n",
 			r.PID, yesNo(r.Live), dash(r.Name), dash(r.Kind), dash(r.Status), dash(r.SessionID), dash(r.CWD))
 	}
@@ -188,6 +226,7 @@ func sendCmd(args []string) error {
 	waitReceipt := fs.Duration("wait-receipt", 0, "bind a temporary inbox and report receipts for this long")
 	noAuth := fs.Bool("no-auth", false, "send without an auth frame")
 	timeout := fs.Duration("timeout", 5*time.Second, "send timeout")
+	account := accountFlag(fs)
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -197,7 +236,11 @@ func sendCmd(args []string) error {
 		return errors.New("no message text given")
 	}
 
-	client := &ccsock.Client{Timeout: *timeout, NoAuth: *noAuth}
+	accounts, err := account()
+	if err != nil {
+		return err
+	}
+	client := &ccsock.Client{Timeout: *timeout, NoAuth: *noAuth, Accounts: accounts}
 	msg := ccsock.Message{
 		Text:     text,
 		Priority: ccsock.Priority(*priority),
@@ -241,10 +284,7 @@ func sendCmd(args []string) error {
 	}
 
 	ctx := context.Background()
-	var (
-		msgID string
-		err   error
-	)
+	var msgID string
 	switch {
 	case *sessionID != "":
 		msgID, err = client.SendToSessionID(ctx, *sessionID, msg)
@@ -288,6 +328,7 @@ func renameCmd(args []string) error {
 	fs := flag.NewFlagSet("rename", flag.ContinueOnError)
 	pid := fs.Int("pid", 0, "target PID")
 	to := fs.String("to", "", "target uds: address or socket path")
+	account := accountFlag(fs)
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -296,21 +337,26 @@ func renameCmd(args []string) error {
 		return errors.New("no new name given")
 	}
 
+	accounts, err := account()
+	if err != nil {
+		return err
+	}
+	client := &ccsock.Client{Accounts: accounts}
 	switch {
 	case *pid != 0:
-		s, err := ccsock.FindByPID(*pid)
+		s, err := client.FindByPID(*pid)
 		if err != nil {
 			return err
 		}
 		// RenameSession stamps the session ID, so a stale registry entry
 		// cannot rename whatever now listens on that path.
-		return ccsock.New().RenameSession(context.Background(), s, newName)
+		return client.RenameSession(context.Background(), s, newName)
 	case *to != "":
 		p, err := ccsock.ParseAddress(*to)
 		if err != nil {
 			return err
 		}
-		return ccsock.New().Rename(context.Background(), p, newName)
+		return client.Rename(context.Background(), p, newName)
 	default:
 		return errors.New("pick a target with --pid or --to")
 	}

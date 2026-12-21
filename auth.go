@@ -55,21 +55,24 @@ type keyFile struct {
 // nil error means no key was published, which is not fatal: on macOS and Linux
 // a session accepts unauthenticated frames, and the auth line only tells the
 // receiver which permission class the sender belongs to.
+//
+// It looks in the directory ConfigDir names. A session of another account
+// publishes its key there instead; Client finds it when it was given the
+// Session, or when Client.Accounts includes the account.
 func LookupToken(socketPath string) (string, error) {
 	dir, err := SessionsDir()
 	if err != nil {
 		return "", err
 	}
+	return lookupToken([]string{dir}, socketPath)
+}
+
+// lookupToken is LookupToken over several sessions directories. A directory
+// that cannot be read matters only when no other one holds a token.
+func lookupToken(dirs []string, socketPath string) (string, error) {
 	suffix, err := keyFileSuffix(socketPath)
 	if err != nil {
 		return "", err
-	}
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return "", nil
-		}
-		return "", fmt.Errorf("reading sessions directory %s: %w", dir, err)
 	}
 
 	// Several key files can name the same socket when a PID was recycled or a
@@ -77,6 +80,33 @@ func LookupToken(socketPath string) (string, error) {
 	// does and take the best: a live owner whose start token still matches
 	// beats a live owner we cannot corroborate, which beats a dead owner.
 	bestToken, bestRank := "", -1
+	var firstErr error
+	for _, dir := range dirs {
+		token, rank, err := bestKey(dir, suffix)
+		if err != nil && firstErr == nil {
+			firstErr = err
+		}
+		if rank > bestRank {
+			bestToken, bestRank = token, rank
+		}
+	}
+	if bestRank < 0 {
+		return "", firstErr
+	}
+	return bestToken, nil
+}
+
+// bestKey returns the best key for a socket in one sessions directory, with
+// rank -1 when there is none.
+func bestKey(dir, suffix string) (string, int, error) {
+	bestToken, bestRank := "", -1
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "", -1, nil
+		}
+		return "", -1, fmt.Errorf("reading sessions directory %s: %w", dir, err)
+	}
 	for _, e := range entries {
 		name := e.Name()
 		if !strings.HasSuffix(name, suffix) {
@@ -98,7 +128,7 @@ func LookupToken(socketPath string) (string, error) {
 			bestToken, bestRank = kf.PeerToken, rank
 		}
 	}
-	return bestToken, nil
+	return bestToken, bestRank, nil
 }
 
 func readKeyFile(path string) (keyFile, error) {

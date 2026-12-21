@@ -378,3 +378,73 @@ func TestSweep(t *testing.T) {
 		t.Error("kept a shim entry whose PID now belongs to another process")
 	}
 }
+
+// TestPoolShowsShimsInSeveralAccounts checks that a shim registers in each
+// account, keeps every copy current and removes them all.
+func TestPoolShowsShimsInSeveralAccounts(t *testing.T) {
+	isolate(t)
+	home := t.TempDir()
+	accounts := []ccsock.Account{
+		{Name: "work", ConfigDir: filepath.Join(home, ".claude-work")},
+		{Name: "personal", ConfigDir: filepath.Join(home, ".claude-personal")},
+		{Name: "gone", ConfigDir: filepath.Join(home, ".claude-gone")},
+	}
+	for _, a := range accounts[:2] {
+		if err := os.Mkdir(a.ConfigDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pool := newTestPool(t, Options{Accounts: accounts})
+	statuses := func() string {
+		all, _ := ccsock.ListSessionsIn(accounts)
+		var out []string
+		for _, a := range accounts {
+			for _, s := range all {
+				if IsShim(s) && s.Account == a {
+					out = append(out, a.Name+":"+s.Name+":"+s.Status)
+				}
+			}
+		}
+		return strings.Join(out, " ")
+	}
+	for _, status := range []string{"idle", "busy"} {
+		pool.Reconcile([]Spec{{Name: "bot", CWD: "/x", Status: status}})
+		waitFor(t, "both copies to be "+status, func() bool { return statuses() == "work:bot:"+status+" personal:bot:"+status })
+	}
+	if len(shimEntries(t)) != 0 {
+		t.Error("registered in the current directory, which is not one of the accounts")
+	}
+	if _, err := os.Stat(accounts[2].ConfigDir); err == nil {
+		t.Error("brought a removed account back")
+	}
+	pool.Reconcile(nil)
+	waitFor(t, "both copies to be removed", func() bool { return statuses() == "" })
+}
+
+func TestNewPoolRefusesNoAccounts(t *testing.T) {
+	if _, err := NewPool(Options{Args: func(string, string) []string { return nil }, Accounts: []ccsock.Account{}}); err == nil {
+		t.Fatal("want an error")
+	}
+}
+
+func TestSweepIn(t *testing.T) {
+	isolate(t)
+	dead := deadPID(t)
+	account := ccsock.Account{Name: "work", ConfigDir: t.TempDir()}
+	if err := os.Mkdir(account.SessionsDir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(account.SessionsDir(), fmt.Sprintf("%d.json", dead))
+	data, _ := json.Marshal(map[string]any{Marker: true, "pidDomain": pidDomain()})
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	Sweep()
+	if _, err := os.Stat(path); err != nil {
+		t.Fatal("Sweep reads one directory only")
+	}
+	SweepIn([]ccsock.Account{account})
+	if _, err := os.Stat(path); err == nil {
+		t.Fatal("the dead shim's entry is still there")
+	}
+}

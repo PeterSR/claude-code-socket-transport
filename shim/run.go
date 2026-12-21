@@ -164,10 +164,10 @@ func Run(name, cwd string, stdin io.Reader, stdout io.Writer) error {
 		return nil
 	case <-time.After(time.Second):
 	}
+	defer reg.remove()
 	if err := reg.write(); err != nil {
 		return err
 	}
-	defer reg.remove()
 
 	emit(shimEvent{T: "ready", Addr: in.Address()})
 	done := make(chan struct{})
@@ -184,9 +184,45 @@ func Run(name, cwd string, stdin io.Reader, stdout io.Writer) error {
 	return nil
 }
 
-// registry is the shim's entry in Claude Code's session registry.
+// configDirsEnv tells a shim which config directories to register in, as a JSON
+// list. Unset means the one ccsock.ConfigDir names.
+const configDirsEnv = "CCSOCK_SHIM_CONFIG_DIRS"
+
+// registryDirs returns the sessions directories to register in, creating them
+// when missing. Of several accounts, those that are gone are left out: making
+// the directory would bring a removed account back.
+func registryDirs() ([]string, error) {
+	list := os.Getenv(configDirsEnv)
+	if list == "" {
+		dir, err := ccsock.SessionsDir()
+		if err != nil {
+			return nil, err
+		}
+		return []string{dir}, os.MkdirAll(dir, 0o700)
+	}
+	var configDirs, out []string
+	if err := json.Unmarshal([]byte(list), &configDirs); err != nil {
+		return nil, fmt.Errorf("shim: reading %s: %w", configDirsEnv, err)
+	}
+	var errs []error
+	for _, c := range configDirs {
+		dir := ccsock.Account{ConfigDir: c}.SessionsDir()
+		if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
+			errs = append(errs, err)
+			continue
+		}
+		out = append(out, dir)
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("shim: no account to register in: %w", errors.Join(errs...))
+	}
+	return out, nil
+}
+
+// registry is the shim's entry in Claude Code's session registry, one copy in
+// each account it is shown to.
 type registry struct {
-	path   string
+	paths  []string
 	mu     sync.Mutex
 	rec    map[string]any
 	dirty  bool // the last write failed
@@ -194,11 +230,8 @@ type registry struct {
 }
 
 func newRegistry(name, cwd, sockPath string) (*registry, error) {
-	dir, err := ccsock.SessionsDir()
+	dirs, err := registryDirs()
 	if err != nil {
-		return nil, err
-	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
 	pid := os.Getpid()
@@ -228,7 +261,11 @@ func newRegistry(name, cwd, sockPath string) (*registry, error) {
 	if d := pidDomain(); d != "" {
 		rec["pidDomain"] = d
 	}
-	return &registry{path: filepath.Join(dir, fmt.Sprintf("%d.json", pid)), rec: rec}, nil
+	r := &registry{rec: rec}
+	for _, dir := range dirs {
+		r.paths = append(r.paths, filepath.Join(dir, fmt.Sprintf("%d.json", pid)))
+	}
+	return r, nil
 }
 
 // update applies a state line and rewrites the entry if anything changed,
@@ -248,8 +285,10 @@ func (r *registry) remove() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.closed = true
-	os.Remove(r.path + ".tmp")
-	os.Remove(r.path)
+	for _, path := range r.paths {
+		os.Remove(path + ".tmp")
+		os.Remove(path)
+	}
 }
 
 // apply copies a state line into the entry and reports whether anything
@@ -289,8 +328,9 @@ func (r *registry) write() error {
 	return r.writeLocked()
 }
 
-// writeLocked replaces the entry atomically, so ListAgents never reads half
-// of one.
+// writeLocked replaces each copy of the entry atomically, so ListAgents never
+// reads half of one. It fails only when no copy could be written; a copy that
+// could not is tried again at the next update.
 func (r *registry) writeLocked() error {
 	if r.closed {
 		return nil
@@ -299,13 +339,22 @@ func (r *registry) writeLocked() error {
 	if err != nil {
 		return err
 	}
-	tmp := r.path + ".tmp"
-	err = os.WriteFile(tmp, data, 0o600)
-	if err == nil {
-		err = os.Rename(tmp, r.path)
+	var errs []error
+	for _, path := range r.paths {
+		tmp := path + ".tmp"
+		err := os.WriteFile(tmp, data, 0o600)
+		if err == nil {
+			err = os.Rename(tmp, path)
+		}
+		if err != nil {
+			errs = append(errs, err)
+		}
 	}
-	r.dirty = err != nil
-	return err
+	r.dirty = len(errs) > 0
+	if len(errs) < len(r.paths) {
+		return nil
+	}
+	return errors.Join(errs...)
 }
 
 // Sweep removes registry entries left by shims that are no longer running
@@ -316,10 +365,18 @@ func (r *registry) writeLocked() error {
 // container that shares this config directory: their PIDs mean nothing here,
 // so a shim that is running there would look dead from here.
 func Sweep() {
-	all, err := ccsock.ListSessions()
-	if err != nil {
-		return
-	}
+	all, _ := ccsock.ListSessions()
+	sweep(all)
+}
+
+// SweepIn is Sweep over the given accounts. Call it with the Accounts the Pool
+// is given.
+func SweepIn(accounts []ccsock.Account) {
+	all, _ := ccsock.ListSessionsIn(accounts)
+	sweep(all)
+}
+
+func sweep(all []ccsock.Session) {
 	ours := pidDomain()
 	for _, s := range all {
 		if !IsShim(s) || s.File == "" {

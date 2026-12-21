@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"path/filepath"
 	"runtime"
 	"time"
 )
@@ -40,6 +41,11 @@ type Client struct {
 	// then classes the sender as an unverified peer, which a session in
 	// bypassPermissions mode holds for the user's approval.
 	NoAuth bool
+
+	// Accounts is where the client looks for sessions and for the tokens they
+	// published. Nil means the one directory ConfigDir names. Set it from the
+	// Accounts function to reach the sessions of every account, or some.
+	Accounts []Account
 }
 
 // New returns a Client with default timeouts.
@@ -74,12 +80,29 @@ func (c *Client) Send(ctx context.Context, s Session, m Message) (string, error)
 	if m.SessionID == "" {
 		m.SessionID = s.SessionID
 	}
-	return c.SendToSocket(ctx, s.SocketPath, m)
+	frame, err := m.frame()
+	if err != nil {
+		return "", err
+	}
+	if err := c.writeFrame(ctx, s.SocketPath, sessionDirOf(s), frame); err != nil {
+		return "", err
+	}
+	return frame.MsgID, nil
+}
+
+// sessionDirOf is the directory a session registered itself in, which is where
+// it published its token. It is empty for a Session that was not read from a
+// registry.
+func sessionDirOf(s Session) string {
+	if s.File == "" {
+		return ""
+	}
+	return filepath.Dir(s.File)
 }
 
 // SendToPID delivers a message to the session registered under a PID.
 func (c *Client) SendToPID(ctx context.Context, pid int, m Message) (string, error) {
-	s, err := FindByPID(pid)
+	s, err := findByPID(c.Accounts, pid)
 	if err != nil {
 		return "", err
 	}
@@ -91,7 +114,7 @@ func (c *Client) SendToPID(ctx context.Context, pid int, m Message) (string, err
 // ProbeTimeout, not the package default, so a slow filesystem does not get a
 // live session reported stale out from under a caller who raised it.
 func (c *Client) SendToSessionID(ctx context.Context, sessionID string, m Message) (string, error) {
-	s, err := findBySessionID(sessionID, c.probeTimeout())
+	s, err := findBySessionID(c.Accounts, sessionID, c.probeTimeout())
 	if err != nil {
 		return "", err
 	}
@@ -102,7 +125,7 @@ func (c *Client) SendToSessionID(ctx context.Context, sessionID string, m Messag
 // Liveness among several matching entries is resolved with c's ProbeTimeout;
 // see SendToSessionID.
 func (c *Client) SendToName(ctx context.Context, name string, m Message) (string, error) {
-	s, err := findByName(name, c.probeTimeout())
+	s, err := findByName(c.Accounts, name, c.probeTimeout())
 	if err != nil {
 		return "", err
 	}
@@ -131,16 +154,31 @@ func (c *Client) SendToSocket(ctx context.Context, socketPath string, m Message)
 	if err != nil {
 		return "", err
 	}
-	if err := c.writeFrame(ctx, socketPath, frame); err != nil {
+	if err := c.writeFrame(ctx, socketPath, "", frame); err != nil {
 		return "", err
 	}
 	return frame.MsgID, nil
 }
 
+// FindByPID is the package function FindByPID over c.Accounts. A session is
+// registered in one account, so an entry left in another by an earlier process
+// with the same PID is passed over.
+func (c *Client) FindByPID(pid int) (Session, error) { return findByPID(c.Accounts, pid) }
+
+// FindBySessionID is the package function FindBySessionID over c.Accounts.
+func (c *Client) FindBySessionID(sessionID string) (Session, error) {
+	return findBySessionID(c.Accounts, sessionID, c.probeTimeout())
+}
+
+// FindByName is the package function FindByName over c.Accounts.
+func (c *Client) FindByName(name string) (Session, error) {
+	return findByName(c.Accounts, name, c.probeTimeout())
+}
+
 // Rename asks a session to change the name it answers to. The session applies
 // it without prompting, so use it only on sessions you own.
 func (c *Client) Rename(ctx context.Context, socketPath, name string) error {
-	return c.rename(ctx, socketPath, "", name)
+	return c.rename(ctx, socketPath, "", "", name)
 }
 
 // RenameSession is Rename addressed to a known session, stamping the
@@ -150,12 +188,12 @@ func (c *Client) RenameSession(ctx context.Context, s Session, name string) erro
 	if s.SocketPath == "" {
 		return fmt.Errorf("ccsock: session %d has no inbox socket", s.PID)
 	}
-	return c.rename(ctx, s.SocketPath, s.SessionID, name)
+	return c.rename(ctx, s.SocketPath, sessionDirOf(s), s.SessionID, name)
 }
 
 // rename builds and sends the rename control frame shared by Rename and
 // RenameSession.
-func (c *Client) rename(ctx context.Context, socketPath, sessionID, name string) error {
+func (c *Client) rename(ctx context.Context, socketPath, dir, sessionID, name string) error {
 	if name == "" {
 		return fmt.Errorf("ccsock: rename needs a non-empty name")
 	}
@@ -163,7 +201,7 @@ func (c *Client) rename(ctx context.Context, socketPath, sessionID, name string)
 	if err != nil {
 		return err
 	}
-	return c.writeFrame(ctx, socketPath, controlFrame{
+	return c.writeFrame(ctx, socketPath, dir, controlFrame{
 		MsgV:      protocolVersion,
 		MsgID:     msgID,
 		Type:      "control",
@@ -174,8 +212,9 @@ func (c *Client) rename(ctx context.Context, socketPath, sessionID, name string)
 }
 
 // writeFrame opens the socket, writes the optional auth line followed by one
-// JSON line, and half-closes so the receiver sees the end of the stream.
-func (c *Client) writeFrame(ctx context.Context, socketPath string, frame any) error {
+// JSON line, and half-closes so the receiver sees the end of the stream. dir
+// is the target's sessions directory, empty when it is not known.
+func (c *Client) writeFrame(ctx context.Context, socketPath, dir string, frame any) error {
 	payload, err := json.Marshal(frame)
 	if err != nil {
 		return fmt.Errorf("ccsock: encoding frame: %w", err)
@@ -184,7 +223,7 @@ func (c *Client) writeFrame(ctx context.Context, socketPath string, frame any) e
 		return fmt.Errorf("ccsock: frame is %d bytes, over the receiver's %d byte line limit", len(payload), maxFrameBytes)
 	}
 
-	token, err := c.resolveToken(socketPath)
+	token, err := c.resolveToken(socketPath, dir)
 	if err != nil {
 		return err
 	}
@@ -247,7 +286,7 @@ func (c *Client) writeFrame(ctx context.Context, socketPath string, frame any) e
 // resolveToken picks the auth token for a target: an explicit override first,
 // then the token this process was handed for its own session, then the token
 // the target published for peers.
-func (c *Client) resolveToken(socketPath string) (string, error) {
+func (c *Client) resolveToken(socketPath, dir string) (string, error) {
 	if c.NoAuth {
 		return "", nil
 	}
@@ -259,7 +298,21 @@ func (c *Client) resolveToken(socketPath string) (string, error) {
 			return tok, nil
 		}
 	}
-	return LookupToken(socketPath)
+	if dir != "" {
+		// The session says where it registered, whatever account that is.
+		if tok, err := lookupToken([]string{dir}, socketPath); err == nil && tok != "" {
+			return tok, nil
+		}
+	}
+	accounts, err := accountsOr(c.Accounts)
+	if err != nil {
+		return "", err
+	}
+	dirs := make([]string, len(accounts))
+	for i, a := range accounts {
+		dirs[i] = a.SessionsDir()
+	}
+	return lookupToken(dirs, socketPath)
 }
 
 // Probe reports whether something is listening on a socket path. It is the

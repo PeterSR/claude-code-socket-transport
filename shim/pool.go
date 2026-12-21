@@ -43,6 +43,11 @@ type Options struct {
 	// Args builds the command line Exe is started with for one shim; it must
 	// lead to Run(name, cwd, ...).
 	Args func(name, cwd string) []string
+	// Accounts is where the shims register, so where agents are shown: the
+	// sessions of these accounts see them and can reach them. Nil means the
+	// one directory ccsock.ConfigDir names. Set it from ccsock.Accounts. An
+	// account added later is not picked up by a running Pool.
+	Accounts []ccsock.Account
 	// Max caps the number of shims. Zero or less means no cap.
 	Max int
 	// Log receives the pool's warnings; nil discards them.
@@ -109,6 +114,9 @@ type Spec struct {
 func NewPool(opt Options) (*Pool, error) {
 	if opt.Args == nil {
 		return nil, errors.New("shim: Options.Args is required")
+	}
+	if opt.Accounts != nil && len(opt.Accounts) == 0 {
+		return nil, errors.New("shim: Options.Accounts is empty, so no session would see the shims")
 	}
 	if opt.Exe == "" {
 		exe, err := os.Executable()
@@ -228,6 +236,17 @@ func (s *Pool) noteFailure(name string, err error) {
 func (s *Pool) start(a Spec) error {
 	cmd := exec.Command(s.opt.Exe, s.opt.Args(a.Name, a.CWD)...)
 	cmd.SysProcAttr = shimSysProcAttr()
+	if s.opt.Accounts != nil {
+		dirs := make([]string, len(s.opt.Accounts))
+		for i, a := range s.opt.Accounts {
+			dirs[i] = a.ConfigDir
+		}
+		list, err := json.Marshal(dirs)
+		if err != nil {
+			return err
+		}
+		cmd.Env = append(cmd.Environ(), configDirsEnv+"="+string(list))
+	}
 	cmd.Stderr = s.opt.Stderr
 	stdin, err := cmd.StdinPipe()
 	if err != nil {

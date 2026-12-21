@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"time"
@@ -68,6 +69,9 @@ type Session struct {
 	StartedAt       time.Time
 	UpdatedAt       time.Time
 	StatusUpdatedAt time.Time
+	// Account is where the entry was found. Its Name is empty unless the
+	// session was found with ListSessionsIn or a Client with Accounts.
+	Account Account
 	// File is the registry file this entry was read from.
 	File string
 	// Raw is the decoded registry file, for fields this struct does not model.
@@ -121,42 +125,73 @@ func (s Session) Reachable(timeout time.Duration) bool {
 // cannot be parsed are skipped rather than failing the whole listing.
 //
 // Results are sorted by start time, oldest first.
-func ListSessions() ([]Session, error) {
-	dir, err := SessionsDir()
+//
+// It reads the one directory ConfigDir names. Use ListSessionsIn to see the
+// sessions of other accounts too.
+func ListSessions() ([]Session, error) { return listSessions(nil) }
+
+// ListSessionsIn is ListSessions over the given accounts, usually from
+// Accounts. Each session carries the account it was found in.
+//
+// When some accounts cannot be read, the sessions of the others are returned
+// together with the error.
+func ListSessionsIn(accounts []Account) ([]Session, error) {
+	if accounts == nil {
+		accounts = []Account{}
+	}
+	return listSessions(accounts)
+}
+
+// listSessions reads the accounts, or the directory ConfigDir names when
+// accounts is nil.
+func listSessions(accounts []Account) ([]Session, error) {
+	accounts, err := accountsOr(accounts)
 	if err != nil {
 		return nil, err
 	}
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, nil
-		}
-		return nil, fmt.Errorf("reading sessions directory %s: %w", dir, err)
-	}
-
 	var out []Session
-	for _, e := range entries {
-		m := pidJSONRe.FindStringSubmatch(e.Name())
-		if m == nil {
-			continue
+	var errs []error
+	var seen []os.FileInfo
+	for _, a := range accounts {
+		dir := a.SessionsDir()
+		// Two accounts can share one sessions directory through a link.
+		if fi, err := os.Stat(dir); err == nil {
+			if slices.ContainsFunc(seen, func(s os.FileInfo) bool { return os.SameFile(s, fi) }) {
+				continue
+			}
+			seen = append(seen, fi)
 		}
-		pid, err := strconv.Atoi(m[1])
-		if err != nil || strconv.Itoa(pid) != m[1] {
-			continue
-		}
-		s, err := readSessionFile(filepath.Join(dir, e.Name()), pid)
+		entries, err := os.ReadDir(dir)
 		if err != nil {
+			if !os.IsNotExist(err) {
+				errs = append(errs, fmt.Errorf("reading sessions directory %s: %w", dir, err))
+			}
 			continue
 		}
-		out = append(out, s)
+		for _, e := range entries {
+			m := pidJSONRe.FindStringSubmatch(e.Name())
+			if m == nil {
+				continue
+			}
+			pid, err := strconv.Atoi(m[1])
+			if err != nil || strconv.Itoa(pid) != m[1] {
+				continue
+			}
+			s, err := readSessionFile(filepath.Join(dir, e.Name()), pid)
+			if err != nil {
+				continue
+			}
+			s.Account = a
+			out = append(out, s)
+		}
 	}
-	sort.Slice(out, func(i, j int) bool {
+	sort.SliceStable(out, func(i, j int) bool {
 		if out[i].StartedAt.Equal(out[j].StartedAt) {
 			return out[i].PID < out[j].PID
 		}
 		return out[i].StartedAt.Before(out[j].StartedAt)
 	})
-	return out, nil
+	return out, errors.Join(errs...)
 }
 
 func readSessionFile(path string, pid int) (Session, error) {
@@ -246,17 +281,45 @@ func epochMS(m map[string]any, k string) time.Time {
 }
 
 // FindByPID returns the registered session with the given PID.
-func FindByPID(pid int) (Session, error) {
-	sessions, err := ListSessions()
+func FindByPID(pid int) (Session, error) { return findByPID(nil, pid) }
+
+func findByPID(accounts []Account, pid int) (Session, error) {
+	matches, err := findSessions(accounts, func(s Session) bool { return s.PID == pid })
 	if err != nil {
 		return Session{}, err
 	}
-	for _, s := range sessions {
-		if s.PID == pid {
-			return s, nil
+	switch len(matches) {
+	case 0:
+		return Session{}, fmt.Errorf("%w with pid %d", ErrNotFound, pid)
+	case 1:
+		return matches[0], nil
+	}
+	// A process has one account, so of several entries for its PID all but one
+	// are left from earlier processes. The start token tells which is current.
+	if token, err := ProcessStartToken(pid); err == nil {
+		for _, s := range matches {
+			if s.MatchesProcess(token) {
+				return s, nil
+			}
 		}
 	}
-	return Session{}, fmt.Errorf("%w with pid %d", ErrNotFound, pid)
+	return Session{}, fmt.Errorf("%w: %d accounts have an entry for pid %d and none matches the process", ErrAmbiguous, len(matches), pid)
+}
+
+// findSessions returns the sessions that match. An account that cannot be
+// read is an error only when nothing matched, since it may hold the answer.
+func findSessions(accounts []Account, match func(Session) bool) ([]Session, error) {
+	sessions, err := listSessions(accounts)
+	var out []Session
+	for _, s := range sessions {
+		if match(s) {
+			out = append(out, s)
+		}
+	}
+	if len(out) == 0 {
+		return nil, err
+	}
+	return out, nil
 }
 
 // FindByPIDForSession is the safe form of FindByPID for a caller who
@@ -314,24 +377,18 @@ func FindByPIDForProcess(pid int, procStart string) (Session, error) {
 // entry can carry it. When several match, the reachable one wins; if several
 // are reachable, FindBySessionID returns ErrAmbiguous.
 func FindBySessionID(sessionID string) (Session, error) {
-	return findBySessionID(sessionID, defaultProbeTimeout)
+	return findBySessionID(nil, sessionID, defaultProbeTimeout)
 }
 
 // findBySessionID is FindBySessionID with the reachability probe timeout as a
 // parameter, so Client can apply its own.
-func findBySessionID(sessionID string, probe time.Duration) (Session, error) {
+func findBySessionID(accounts []Account, sessionID string, probe time.Duration) (Session, error) {
 	if sessionID == "" {
 		return Session{}, fmt.Errorf("%w: empty session id", ErrNotFound)
 	}
-	sessions, err := ListSessions()
+	matches, err := findSessions(accounts, func(s Session) bool { return s.SessionID == sessionID })
 	if err != nil {
 		return Session{}, err
-	}
-	var matches []Session
-	for _, s := range sessions {
-		if s.SessionID == sessionID {
-			matches = append(matches, s)
-		}
 	}
 	return pickOne(matches, fmt.Sprintf("session id %s", sessionID), probe)
 }
@@ -340,24 +397,18 @@ func findBySessionID(sessionID string, probe time.Duration) (Session, error) {
 // across sessions; when several live sessions share one, FindByName returns
 // ErrAmbiguous and the caller should pick from ListSessions itself.
 func FindByName(name string) (Session, error) {
-	return findByName(name, defaultProbeTimeout)
+	return findByName(nil, name, defaultProbeTimeout)
 }
 
 // findByName is FindByName with the reachability probe timeout as a parameter,
 // so Client can apply its own.
-func findByName(name string, probe time.Duration) (Session, error) {
+func findByName(accounts []Account, name string, probe time.Duration) (Session, error) {
 	if name == "" {
 		return Session{}, fmt.Errorf("%w: empty name", ErrNotFound)
 	}
-	sessions, err := ListSessions()
+	matches, err := findSessions(accounts, func(s Session) bool { return s.Name == name })
 	if err != nil {
 		return Session{}, err
-	}
-	var matches []Session
-	for _, s := range sessions {
-		if s.Name == name {
-			matches = append(matches, s)
-		}
 	}
 	return pickOne(matches, fmt.Sprintf("name %q", name), probe)
 }

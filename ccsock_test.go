@@ -641,7 +641,7 @@ func TestPickOneReachableWins(t *testing.T) {
 	writeSession(t, sessions, 101, "s101", "worker", filepath.Join(t.TempDir(), "dead1.sock"), 1000)
 	writeSession(t, sessions, 102, "s102", "worker", filepath.Join(t.TempDir(), "dead2.sock"), 1000)
 
-	got, err := findByName("worker", defaultProbeTimeout)
+	got, err := findByName(nil, "worker", defaultProbeTimeout)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -660,7 +660,7 @@ func TestPickOneNoneReachable(t *testing.T) {
 	writeSession(t, sessions, 200, "s200", "ghost", filepath.Join(t.TempDir(), "dead1.sock"), 1000)
 	writeSession(t, sessions, 201, "s201", "ghost", filepath.Join(t.TempDir(), "dead2.sock"), 1000)
 
-	_, err := findByName("ghost", defaultProbeTimeout)
+	_, err := findByName(nil, "ghost", defaultProbeTimeout)
 	if !errors.Is(err, ErrNotFound) {
 		t.Errorf("got %v, want ErrNotFound", err)
 	}
@@ -676,7 +676,7 @@ func TestPickOneAmbiguousWhenTwoReachable(t *testing.T) {
 	writeSession(t, sessions, 300, "s300", "dup", bindListener(t), 1000)
 	writeSession(t, sessions, 301, "s301", "dup", bindListener(t), 1000)
 
-	_, err := findByName("dup", defaultProbeTimeout)
+	_, err := findByName(nil, "dup", defaultProbeTimeout)
 	if !errors.Is(err, ErrAmbiguous) {
 		t.Errorf("got %v, want ErrAmbiguous", err)
 	}
@@ -959,7 +959,7 @@ func TestPickOneUsesGivenProbeTimeout(t *testing.T) {
 	seen := recordProbeTimeouts(t)
 
 	const want = 7 * time.Second
-	if _, err := findByName("twin", want); !errors.Is(err, ErrNotFound) {
+	if _, err := findByName(nil, "twin", want); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("got %v, want ErrNotFound", err)
 	}
 	if len(*seen) != 2 {
