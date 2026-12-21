@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -247,5 +248,60 @@ func TestAccountsCarryTheLogin(t *testing.T) {
 	}
 	if len(got) != len(want) {
 		t.Errorf("each directory once, also with the same login: %v", got)
+	}
+}
+
+// TestAccountsWithManagedHomes covers a machine where the accounts have fixed
+// homes: names are links to them, and ~/.claude is a link to the active one.
+func TestAccountsWithManagedHomes(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("names are links to managed homes on Linux")
+	}
+	home, _ := accountHome(t)
+	t.Setenv("XDG_DATA_HOME", "")
+	const workID, personalID = "h.0123456789ab", "h.ba9876543210"
+	homes := filepath.Join(home, ".local", "share", "claude-code-multi-account", "homes")
+	work, personal := filepath.Join(homes, workID), filepath.Join(homes, personalID)
+	for _, d := range []string{work, personal} {
+		must(t, os.MkdirAll(filepath.Join(d, "sessions"), 0o700))
+	}
+	link := func(target, name string) {
+		t.Helper()
+		_ = os.Remove(filepath.Join(home, name))
+		must(t, os.Symlink(target, filepath.Join(home, name)))
+	}
+	link(work, ".claude-work")
+	link(work, ".claude-job")
+	link(personal, ".claude-personal")
+	writeSession(t, filepath.Join(work, "sessions"), 301, "s301", "w", "/x/1.sock", 2000)
+	writeSession(t, filepath.Join(personal, "sessions"), 302, "s302", "p", "/x/2.sock", 1000)
+
+	for _, active := range []struct{ home, name string }{{work, "work"}, {personal, "personal"}} {
+		link(active.home, ".claude")
+		link(filepath.Join(active.home, ".claude.json"), ".claude.json")
+		all := mustAccounts(t)
+		ids := map[string]string{}
+		for _, a := range all {
+			ids[a.Home] = a.Name
+		}
+		if len(all) != 2 || ids[workID] == "" || ids[personalID] != "personal" {
+			t.Fatalf("active %s: each home once: %+v", active.name, all)
+		}
+		if got, err := ListSessionsIn(all); err != nil || len(got) != 2 {
+			t.Errorf("active %s: %v %+v", active.name, err, got)
+		}
+		// a name, another name for it and the id all lead to one home, whichever is active
+		for _, ref := range []string{"work", "job", workID} {
+			got, err := ListSessionsIn(mustAccounts(t, ref))
+			if err != nil || len(got) != 1 || got[0].PID != 301 || got[0].Account.Home != workID {
+				t.Errorf("active %s, %s: %v %+v", active.name, ref, err, got)
+			}
+		}
+		// a session pinned to the home itself adds nothing
+		t.Setenv("CLAUDE_CONFIG_DIR", work)
+		if got := mustAccounts(t); len(got) != 2 {
+			t.Errorf("active %s, pinned to a home: %+v", active.name, got)
+		}
+		os.Unsetenv("CLAUDE_CONFIG_DIR")
 	}
 }

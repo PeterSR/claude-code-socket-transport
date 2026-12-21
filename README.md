@@ -90,6 +90,8 @@ same directory count once.
 A name is a local alias. `Account.Login` holds Claude Code's own account and
 organization ids, so compare that to tell whether two directories, or accounts on
 two machines, are the same login. It is the zero value when nobody is signed in.
+Names can also be changed. When the account has a fixed home, `Account.Home` is its
+id, which stays the same and which `Accounts` accepts too, so store that one.
 
 A session's inbox token is stored in its own account. The client finds it there
 when it is given the `Session`, or has the account in `Client.Accounts`.

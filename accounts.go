@@ -14,6 +14,11 @@ type Account struct {
 	// Name is the account's name, "default" for ~/.claude. It is empty for a
 	// $CLAUDE_CONFIG_DIR that is not a named account.
 	Name string
+	// Home is the id of the account's managed home, such as h.0123456789ab, and
+	// empty when the account is an ordinary ~/.claude-<name> directory. Names
+	// can be changed and this cannot, so store Home, when there is one, to find
+	// the account again. Accounts accepts it.
+	Home string
 	// ConfigDir is the account's config directory.
 	ConfigDir string
 	// Login is who was signed in there when Accounts read it, by Claude Code's
@@ -29,11 +34,14 @@ type Account struct {
 // Without names it returns every account that can be read, each directory
 // once, and $CLAUDE_CONFIG_DIR as well when that is a directory of its own. With
 // names it returns those, in that order; a name that does not exist is an
-// error, so a typo does not look like an account with no sessions.
+// error, so a typo does not look like an account with no sessions. Besides a
+// name it takes the id of a managed home, or a login as
+// <accountUuid>.<organizationUuid>.
 //
 // Accounts are found as the claude-code-multi-account spec describes:
-// ~/.claude is "default" and ~/.claude-<name> is "<name>". Call it again to
-// notice an account that was added later.
+// ~/.claude is "default" and ~/.claude-<name> is "<name>". When ~/.claude is a
+// link to one of the others, that account is listed once, under its own name.
+// Call it again to notice an account that was added, renamed or switched later.
 func Accounts(names ...string) ([]Account, error) {
 	in, err := multiaccount.FromProcess()
 	if err != nil {
@@ -45,7 +53,11 @@ func Accounts(names ...string) ([]Account, error) {
 	}
 	out := make([]Account, 0, len(found)+1)
 	for _, a := range found {
-		out = append(out, Account{Name: a.Name, ConfigDir: a.ConfigDir, Login: loginOrZero(a.Login)})
+		acc := Account{Name: a.Name, ConfigDir: a.ConfigDir, Login: loginOrZero(a.Login)}
+		if a.Home != nil {
+			acc.Home = *a.Home
+		}
+		out = append(out, acc)
 	}
 	if d := os.Getenv("CLAUDE_CONFIG_DIR"); d != "" && len(names) == 0 && !holdsDir(out, d) {
 		out = append(out, Account{ConfigDir: d, Login: loginInDir(in, d)})
