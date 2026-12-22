@@ -8,6 +8,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -109,7 +110,12 @@ func accountFlag(fs *flag.FlagSet) func() ([]ccsock.Account, error) {
 		case "":
 			return nil, nil
 		case "all":
-			return ccsock.Accounts()
+			found, err := ccsock.Accounts()
+			if len(found) > 0 && err != nil {
+				fmt.Fprintln(os.Stderr, "cc-send:", err)
+				err = nil
+			}
+			return found, err
 		}
 		return ccsock.Accounts(strings.Split(*v, ",")...)
 	}
@@ -162,6 +168,7 @@ func listCmd(args []string) error {
 		Address   string `json:"address"`
 		Account   string `json:"account,omitempty"`
 		Live      bool   `json:"live"`
+		configDir string
 	}
 	rows := make([]row, 0, len(sessions))
 	for i, s := range sessions {
@@ -172,6 +179,7 @@ func listCmd(args []string) error {
 			PID: s.PID, SessionID: s.SessionID, Name: s.Name, Kind: s.Kind,
 			Status: s.Status, CWD: s.CWD, Socket: s.SocketPath,
 			Address: s.Address(), Account: s.Account.Name, Live: live[i],
+			configDir: s.Account.ConfigDir,
 		})
 	}
 
@@ -188,7 +196,7 @@ func listCmd(args []string) error {
 	fmt.Fprintln(w, "PID\tLIVE\tNAME\tKIND\tSTATUS\tSESSION ID\tCWD")
 	for _, r := range rows {
 		if accounts != nil {
-			fmt.Fprintf(w, "%s\t", dash(r.Account))
+			fmt.Fprintf(w, "%s\t", cmp.Or(r.Account, r.configDir))
 		}
 		fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%s\t%s\t%s\n",
 			r.PID, yesNo(r.Live), dash(r.Name), dash(r.Kind), dash(r.Status), dash(r.SessionID), dash(r.CWD))

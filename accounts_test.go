@@ -20,6 +20,9 @@ func accountHome(t *testing.T, names ...string) (home string, sessions map[strin
 	t.Setenv("CLAUDE_CONFIG_DIR", "")
 	os.Unsetenv("CLAUDE_CONFIG_DIR")
 	t.Setenv("CLAUDE_CODE_MESSAGING_SOCKET", "")
+	t.Setenv("CLAUDE_CODE_MULTI_ACCOUNT", "")
+	t.Setenv("XDG_DATA_HOME", "")
+	t.Setenv("LOCALAPPDATA", "")
 	sessions = map[string]string{}
 	for _, n := range names {
 		dir := ".claude-" + n
@@ -30,8 +33,17 @@ func accountHome(t *testing.T, names ...string) (home string, sessions map[strin
 		if err := os.MkdirAll(sessions[n], 0o700); err != nil {
 			t.Fatal(err)
 		}
+		if n != "default" {
+			used(t, filepath.Join(home, dir))
+		}
 	}
 	return home, sessions
+}
+
+// used makes a directory an account, as a first start of Claude Code does.
+func used(t *testing.T, configDir string) {
+	t.Helper()
+	must(t, os.WriteFile(filepath.Join(configDir, ".claude.json"), []byte("{}"), 0o600))
 }
 
 func accountNames(as []Account) string {
@@ -108,6 +120,7 @@ func TestListSessionsIn(t *testing.T) {
 	// a sessions directory shared through a link is read once
 	if err := os.Symlink(filepath.Join(home, ".claude-work", "sessions"), filepath.Join(home, "linked")); err == nil {
 		must(t, os.MkdirAll(filepath.Join(home, ".claude-zed"), 0o700))
+		used(t, filepath.Join(home, ".claude-zed"))
 		must(t, os.Rename(filepath.Join(home, "linked"), filepath.Join(home, ".claude-zed", "sessions")))
 		if got, _ := ListSessionsIn(mustAccounts(t)); len(got) != 2 {
 			t.Errorf("shared directory: %+v", got)
@@ -417,5 +430,69 @@ func TestSendDespiteAnUnreadableAccount(t *testing.T) {
 	c := &Client{Accounts: mustAccounts(t)}
 	if _, err := c.SendToName(context.Background(), "w", Message{Text: "hi"}); err != nil {
 		t.Error(err)
+	}
+}
+
+func TestAccountsOnAnOrdinaryMachine(t *testing.T) {
+	home, dirs := accountHome(t, "default")
+	writeSession(t, dirs["default"], 301, "s301", "w", "/x/1.sock", 1)
+	// Another tool's directory is no account.
+	must(t, os.Mkdir(filepath.Join(home, ".claude-mem"), 0o700))
+	all := mustAccounts(t)
+	if len(all) != 1 || all[0] != (Account{Name: "default", ConfigDir: filepath.Join(home, ".claude")}) {
+		t.Errorf("%+v", all)
+	}
+	if got, err := ListSessionsIn(all); err != nil || len(got) != 1 {
+		t.Errorf("%v %+v", err, got)
+	}
+	// It is one that can still be named.
+	if got := accountNames(mustAccounts(t, "mem")); got != "mem" {
+		t.Errorf("named: %s", got)
+	}
+}
+
+// Without Claude Code there are no accounts. The list is not nil, which would
+// mean the one directory ConfigDir names.
+func TestAccountsWithoutClaudeCode(t *testing.T) {
+	accountHome(t)
+	if all, err := Accounts(); err != nil || all == nil || len(all) != 0 {
+		t.Errorf("%v %#v", err, all)
+	}
+}
+
+func TestAccountsWithoutDefault(t *testing.T) {
+	accountHome(t, "work")
+	if got := accountNames(mustAccounts(t)); got != "work" {
+		t.Errorf("got %s", got)
+	}
+}
+
+// TestAccountsWhenHomeCannotBeListed: what was found comes with the error, since
+// there may be more.
+func TestAccountsWhenHomeCannotBeListed(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs a directory that cannot be listed")
+	}
+	home, _ := accountHome(t, "default", "work")
+	must(t, os.Chmod(home, 0o100))
+	t.Cleanup(func() { _ = os.Chmod(home, 0o700) })
+	if all, err := Accounts(); err == nil || accountNames(all) != "default" {
+		t.Errorf("%v %+v", err, all)
+	}
+}
+
+// TestAccountsWithoutAName: a home whose names are gone still has its sessions.
+func TestAccountsWithoutAName(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("homes are elsewhere on Windows")
+	}
+	home, _ := accountHome(t, "default")
+	const id = "h.0123456789ab"
+	dir := filepath.Join(home, ".local", "share", "claude-code-multi-account", "homes", id)
+	must(t, os.MkdirAll(filepath.Join(dir, "sessions"), 0o700))
+	writeSession(t, filepath.Join(dir, "sessions"), 301, "s301", "w", "/x/1.sock", 1)
+	got, err := ListSessionsIn(mustAccounts(t))
+	if err != nil || len(got) != 1 || got[0].Account.Home != id {
+		t.Errorf("%v %+v", err, got)
 	}
 }

@@ -84,8 +84,10 @@ msgID, err := client.SendToName(ctx, "api-worker", msg)
 
 `Accounts` finds them as the
 [claude-code-multi-account spec](https://github.com/PeterSR/claude-code-multi-account-spec)
-describes: `~/.claude` is `default` and `~/.claude-work` is `work`. Two names for the
-same directory count once.
+describes: `~/.claude` is `default`, and `~/.claude-work` is `work` once Claude Code has
+run on it. Two names for the same directory count once. The list is empty on a machine
+without Claude Code, and `default` need not be in it. `Account.Name` is empty for a
+directory without a name; show `Account.ConfigDir` then.
 
 A name is a local alias. `Account.Login` holds Claude Code's own account and
 organization ids, so compare that to tell whether two directories, or accounts on

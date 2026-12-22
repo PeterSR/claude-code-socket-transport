@@ -1,8 +1,8 @@
 package ccsock
 
 import (
+	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 
 	multiaccount "github.com/PeterSR/claude-code-multi-account-spec/go"
@@ -12,7 +12,8 @@ import (
 // a login, a session registry and inbox keys of its own.
 type Account struct {
 	// Name is the account's name, "default" for ~/.claude. It is empty for a
-	// $CLAUDE_CONFIG_DIR that is not a named account.
+	// directory without one, such as a $CLAUDE_CONFIG_DIR somewhere else. Show
+	// ConfigDir then.
 	Name string
 	// Home is the id of the account's managed home, such as h.0123456789ab, and
 	// empty when the account is an ordinary ~/.claude-<name> directory. Names
@@ -40,81 +41,65 @@ type Login struct {
 // Client.Accounts and the shim package.
 //
 // Without names, also when the list is empty, it returns every account that can
-// be read, each directory once, and $CLAUDE_CONFIG_DIR as well when that is a
-// directory of its own. A name that leads nowhere and a managed home without a
-// name are left out. With
-// names it returns those, in that order; a name that does not exist is an
+// be read, each directory once, and the one of $CLAUDE_CONFIG_DIR as well. That
+// is an empty list when Claude Code has not been used on this machine, and
+// "default" need not be in it. A name that leads nowhere is left out. When a
+// directory that has to be listed cannot be, the accounts that were found are
+// returned together with the error.
+//
+// With names it returns those, in that order; a name that does not exist is an
 // error, so a typo does not look like an account with no sessions. Besides a
 // name it takes the id of a managed home, or a login as
 // <accountUuid>.<organizationUuid>.
 //
 // Accounts are found as the claude-code-multi-account spec describes:
-// ~/.claude is "default" and ~/.claude-<name> is "<name>". When ~/.claude is a
-// link to one of the others, that account is listed once, under its own name.
-// Call it again to notice an account that was added, renamed or switched later.
+// ~/.claude is "default", and ~/.claude-<name> is "<name>" once Claude Code has
+// run on it. When ~/.claude is a link to one of the others, that account is
+// listed once, under its own name. Call it again to notice an account that was
+// added, renamed or switched later.
 func Accounts(names ...string) ([]Account, error) {
 	in, err := multiaccount.FromProcess()
 	if err != nil {
 		return nil, fmt.Errorf("ccsock: finding accounts: %w", err)
 	}
-	if len(names) == 0 {
-		names = nil // an empty list would select nothing
+	var found []multiaccount.DetectedAccount
+	if len(names) > 0 {
+		found, err = multiaccount.SelectAccounts(in, names, multiaccount.DetectOptions{})
+	} else {
+		found, err = allAccounts(in)
 	}
-	found, err := multiaccount.SelectAccounts(in, names)
 	if err != nil {
-		return nil, fmt.Errorf("ccsock: finding accounts: %w", err)
+		err = fmt.Errorf("ccsock: finding accounts: %w", err)
+		if found == nil {
+			return nil, err
+		}
 	}
-	out := make([]Account, 0, len(found)+1)
+	out := make([]Account, 0, len(found))
 	for _, a := range found {
-		acc := Account{Name: a.Name, ConfigDir: a.ConfigDir, Login: loginOrZero(a.Login)}
-		if a.Home != nil {
-			acc.Home = *a.Home
+		acc := Account{Name: a.Name, Home: a.Home, ConfigDir: a.ConfigDir}
+		if a.Login != nil {
+			acc.Login = Login{AccountUUID: a.Login.AccountUUID, OrganizationUUID: a.Login.OrganizationUUID}
 		}
 		out = append(out, acc)
 	}
-	if d := os.Getenv("CLAUDE_CONFIG_DIR"); d != "" && len(names) == 0 && !holdsDir(out, d) {
-		out = append(out, accountInDir(in, d))
-	}
-	return out, nil
+	return out, err
 }
 
-func loginOrZero(l *multiaccount.Login) Login {
-	if l == nil {
-		return Login{}
+func allAccounts(in multiaccount.Inputs) ([]multiaccount.DetectedAccount, error) {
+	d, err := multiaccount.Detect(in, multiaccount.DetectOptions{})
+	var known *multiaccount.Error
+	if errors.As(err, &known) && known.Code == multiaccount.CodeClaudeNotFound {
+		return nil, nil
 	}
-	return Login{AccountUUID: l.AccountUUID, OrganizationUUID: l.OrganizationUUID}
-}
-
-// accountInDir describes a config directory that is not a named account. Only
-// the directory is asked about, so nothing else in the environment may choose
-// an account.
-func accountInDir(in multiaccount.Inputs, dir string) Account {
-	acc := Account{ConfigDir: dir}
-	in.Env = map[string]string{multiaccount.EnvConfigDir: dir}
-	res, err := multiaccount.Resolve(in, multiaccount.ResolveOptions{})
 	if err != nil {
-		return acc
+		return nil, err
 	}
-	if res.Home != nil {
-		acc.Home = *res.Home
-	}
-	if l, err := multiaccount.LoginFor(in, res); err == nil {
-		acc.Login = loginOrZero(l)
-	}
-	return acc
-}
-
-func holdsDir(accounts []Account, dir string) bool {
-	want, err := os.Stat(dir)
-	for _, a := range accounts {
-		if filepath.Clean(a.ConfigDir) == filepath.Clean(dir) {
-			return true
-		}
-		if got, gerr := os.Stat(a.ConfigDir); err == nil && gerr == nil && os.SameFile(got, want) {
-			return true
+	for _, w := range d.Warnings {
+		if w.Code == multiaccount.WarnListingFailed {
+			err = errors.Join(err, fmt.Errorf("%s cannot be listed", w.Path))
 		}
 	}
-	return false
+	return d.Accounts, err
 }
 
 // SessionsDir returns the account's directory of session registry files and
