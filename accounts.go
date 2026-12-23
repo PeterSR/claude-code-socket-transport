@@ -43,9 +43,10 @@ type Login struct {
 // Without names, also when the list is empty, it returns every account that can
 // be read, each directory once, and the one of $CLAUDE_CONFIG_DIR as well. That
 // is an empty list when Claude Code has not been used on this machine, and
-// "default" need not be in it. A name that leads nowhere is left out. When a
-// directory that has to be listed cannot be, the accounts that were found are
-// returned together with the error.
+// "default" need not be in it. A link that leads nowhere is left out. When an
+// account cannot be read, or a directory that has to be listed cannot be, the
+// accounts that were found are returned together with an error that names what
+// is missing. A caller that can do with those goes on with the list.
 //
 // With names it returns those, in that order; a name that does not exist is an
 // error, so a typo does not look like an account with no sessions. Besides a
@@ -97,6 +98,18 @@ func allAccounts(in multiaccount.Inputs) ([]multiaccount.DetectedAccount, error)
 	for _, w := range d.Warnings {
 		if w.Code == multiaccount.WarnListingFailed {
 			err = errors.Join(err, fmt.Errorf("%s cannot be listed", w.Path))
+		}
+	}
+	named := map[string]bool{}
+	for _, a := range d.Unavailable {
+		if a.State == multiaccount.StateDangling || named[a.Key] {
+			continue
+		}
+		named[a.Key] = true
+		if a.Label == a.ConfigDir {
+			err = errors.Join(err, fmt.Errorf("%s cannot be read", a.ConfigDir))
+		} else {
+			err = errors.Join(err, fmt.Errorf("account %q (%s) cannot be read", a.Label, a.ConfigDir))
 		}
 	}
 	return d.Accounts, err

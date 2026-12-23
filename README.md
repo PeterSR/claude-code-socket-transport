@@ -41,6 +41,28 @@ without that guarantee would defeat the point of the check.
 go get github.com/PeterSR/claude-code-socket-transport
 ```
 
+### Upgrading from 0.3.0
+
+This version needs v0.5.0 of the
+[claude-code-multi-account library](https://github.com/PeterSR/claude-code-multi-account-spec).
+A program that uses both has to upgrade both at once: 0.3.0 does not compile with
+v0.5.0, and this version does not compile with an older one. Calls of the program's own
+to `multiaccount.SelectAccounts` need a third argument, `multiaccount.DetectOptions{}`.
+
+No function or type of this package has changed. What `Accounts()` returns has:
+
+- It can return accounts together with an error, when one cannot be read or a
+  directory cannot be listed. Report the error and go on with the list. Code that
+  stops at the error loses the accounts that were found.
+- The list can be empty, on a machine without Claude Code. `default` is in it only
+  when `~/.claude` has been used.
+- `Name` can be empty for more accounts than before. Show `ConfigDir` then.
+- `~/.claude-<name>` is listed once Claude Code has run on it, and `$CLAUDE_CONFIG_DIR`
+  only when the directory exists.
+
+`shim.NewPool` accepts an empty `Options.Accounts` and starts no shims then. It was an
+error before.
+
 ## Usage
 
 ### Find sessions
@@ -88,6 +110,10 @@ describes: `~/.claude` is `default`, and `~/.claude-work` is `work` once Claude 
 run on it. Two names for the same directory count once. The list is empty on a machine
 without Claude Code, and `default` need not be in it. `Account.Name` is empty for a
 directory without a name; show `Account.ConfigDir` then.
+
+When an account is there but cannot be read, `Accounts()` returns the others together
+with an error that names it. Report the error and go on with the list, unless you need
+every account.
 
 A name is a local alias. `Account.Login` holds Claude Code's own account and
 organization ids, so compare that to tell whether two directories, or accounts on
@@ -237,10 +263,14 @@ itself as a session would; a `Pool` keeps one running per agent and hands
 you what sessions send them.
 
 ```go
-pool, _ := shim.NewPool(shim.Options{
+pool, err := shim.NewPool(shim.Options{
     Args:      func(name, cwd string) []string { return []string{"shim", name, cwd} },
     OnMessage: func(m shim.Inbound) { log.Printf("%s got %q from %s", m.Shim, m.Body, m.FromName) },
 })
+if err != nil {
+    log.Fatal(err)
+}
+defer pool.Close()
 pool.Reconcile([]shim.Spec{{Name: "build-bot", CWD: "/srv/ci", Status: "idle"}})
 ```
 
@@ -249,7 +279,9 @@ builds, it must call `shim.Run` before anything else. A `Spec` can carry the
 agent's status and start time, which ListAgents shows, and a Remote Control
 id, which makes Claude Code show the shim in place of that session's Remote
 Control row. `Options.Accounts` shows the shims to the sessions of several
-accounts; pass the same accounts to `shim.SweepIn`. `Options.Max` caps the number of shims (zero means no cap), and
+accounts; pass the same accounts to `shim.SweepIn`. On a machine without Claude Code
+that list is empty and the pool starts no shims; make a new pool when the list has
+changed. `Options.Max` caps the number of shims (zero means no cap), and
 `shim.Sweep`, called at startup, removes registry entries left by the shims of
 an owner that was killed. `ParseEnvelope` unwraps the envelope around a message
 received from a session's native SendMessage.

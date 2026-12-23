@@ -424,9 +424,24 @@ func TestPoolShowsShimsInSeveralAccounts(t *testing.T) {
 	waitFor(t, "both copies to be removed", func() bool { return statuses() == "" })
 }
 
-func TestNewPoolRefusesNoAccounts(t *testing.T) {
-	if _, err := NewPool(Options{Args: func(string, string) []string { return nil }, Accounts: []ccsock.Account{}}); err == nil {
-		t.Fatal("want an error")
+// TestPoolWithoutAccounts: a machine without Claude Code is no failure. There
+// is nobody to show an agent to, so no shim is started.
+func TestPoolWithoutAccounts(t *testing.T) {
+	isolate(t)
+	pool, err := NewPool(Options{
+		Args: func(string, string) []string {
+			t.Error("started a shim that nobody would see")
+			return nil
+		},
+		Accounts: []ccsock.Account{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	pool.Reconcile([]Spec{{Name: "bot", CWD: "/x"}})
+	if pool.Len() != 0 || pool.ReplyAddr("bot") != "" {
+		t.Error("a pool without accounts has a shim")
 	}
 }
 

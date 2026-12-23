@@ -45,8 +45,10 @@ type Options struct {
 	Args func(name, cwd string) []string
 	// Accounts is where the shims register, so where agents are shown: the
 	// sessions of these accounts see them and can reach them. Nil means the
-	// one directory ccsock.ConfigDir names. Set it from ccsock.Accounts. An
-	// account added later is not picked up by a running Pool.
+	// one directory ccsock.ConfigDir names. Set it from ccsock.Accounts. That
+	// gives an empty list on a machine without Claude Code, and the Pool then
+	// starts no shims. An account added later is not picked up by a running
+	// Pool, so make a new one when the list has changed.
 	Accounts []ccsock.Account
 	// Max caps the number of shims. Zero or less means no cap.
 	Max int
@@ -115,9 +117,6 @@ func NewPool(opt Options) (*Pool, error) {
 	if opt.Args == nil {
 		return nil, errors.New("shim: Options.Args is required")
 	}
-	if opt.Accounts != nil && len(opt.Accounts) == 0 {
-		return nil, errors.New("shim: Options.Accounts is empty, so no session would see the shims")
-	}
 	if opt.Exe == "" {
 		exe, err := os.Executable()
 		if err != nil {
@@ -177,7 +176,7 @@ func (s *Pool) Reconcile(want []Spec) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.closed {
+	if s.closed || s.opt.Accounts != nil && len(s.opt.Accounts) == 0 {
 		return
 	}
 	keep := map[string]Spec{}

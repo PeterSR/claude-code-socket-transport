@@ -481,6 +481,55 @@ func TestAccountsWhenHomeCannotBeListed(t *testing.T) {
 	}
 }
 
+// TestAccountsNamesTheUnreadable: an account that is there but cannot be read
+// must not look like one that does not exist.
+func TestAccountsNamesTheUnreadable(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs a directory that cannot be read")
+	}
+	home, dirs := accountHome(t, "default", "work")
+	writeSession(t, dirs["default"], 301, "s301", "w", "/x/1.sock", 1)
+	lock := func(dir string) {
+		must(t, os.Chmod(dir, 0))
+		t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	}
+	work := filepath.Join(home, ".claude-work")
+	lock(work)
+	all, err := Accounts()
+	if err == nil || !strings.Contains(err.Error(), `"work"`) || !strings.Contains(err.Error(), work) {
+		t.Errorf("the error must name the account: %v", err)
+	}
+	if got, err := ListSessionsIn(all); accountNames(all) != "default" || err != nil || len(got) != 1 {
+		t.Errorf("the rest: %+v %v %+v", all, err, got)
+	}
+
+	// the caller's own directory
+	own := filepath.Join(t.TempDir(), "own")
+	must(t, os.Mkdir(own, 0o700))
+	lock(own)
+	t.Setenv("CLAUDE_CONFIG_DIR", own)
+	if all, err := Accounts(); err == nil || !strings.Contains(err.Error(), own) || accountNames(all) != "default" {
+		t.Errorf("CLAUDE_CONFIG_DIR: %v %+v", err, all)
+	}
+
+	// nothing but accounts that cannot be read: an empty list, never nil
+	must(t, os.RemoveAll(filepath.Join(home, ".claude")))
+	if all, err := Accounts(); err == nil || all == nil || len(all) != 0 {
+		t.Errorf("nothing readable: %v %#v", err, all)
+	}
+}
+
+// TestAccountsLeavesOutALinkThatLeadsNowhere, without an error.
+func TestAccountsLeavesOutALinkThatLeadsNowhere(t *testing.T) {
+	home, _ := accountHome(t, "default")
+	if err := os.Symlink(filepath.Join(home, "gone"), filepath.Join(home, ".claude-old")); err != nil {
+		t.Skip(err)
+	}
+	if got := accountNames(mustAccounts(t)); got != "default" {
+		t.Error(got)
+	}
+}
+
 // TestAccountsWithoutAName: a home whose names are gone still has its sessions.
 func TestAccountsWithoutAName(t *testing.T) {
 	if runtime.GOOS == "windows" {
