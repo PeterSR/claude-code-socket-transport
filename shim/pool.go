@@ -171,10 +171,12 @@ func (s *Pool) Len() int {
 // shim registers in the accounts that are new and takes its entry out of those
 // that are not in the list any more. The shims keep their process and address,
 // so a reply to an earlier message still arrives. With an empty list, which is
-// not nil, they are all stopped.
+// not nil, they are all stopped. Nil is the one directory ccsock.ConfigDir names,
+// as in Options; when that cannot be told, nothing changes.
 //
 // Call it also when the list is the same: a link such as ~/.claude is followed
-// again each time, so that a switch to another directory is noticed.
+// again each time, so that a switch to another directory is noticed. Once it has
+// been called, Reconcile also puts back an entry that somebody removed.
 //
 // It does not remove what killed shims left in an account that is new. Call
 // SweepIn for that.
@@ -314,7 +316,7 @@ func (s *Pool) start(a Spec) error {
 // the pool's lock. Call with s.mu held.
 func (s *Pool) sendState(p *shimProc, a Spec) {
 	st := stateLine{T: "state", Status: shownStatus(a.Status), Started: a.Started, Bridge: a.Bridge, Dirs: s.dirs}
-	if st.same(p.sent) {
+	if st.same(p.sent) && !s.entryMissing(p) {
 		return
 	}
 	select {
@@ -323,6 +325,25 @@ func (s *Pool) sendState(p *shimProc, a Spec) {
 	}
 	p.state <- st // cannot block: we are the only sender and just made room
 	p.sent = st
+}
+
+// entryMissing reports whether a running shim's entry is gone from a directory
+// that is there, such as after a clean-up of sessions. Call with s.mu held.
+func (s *Pool) entryMissing(p *shimProc) bool {
+	if p.addr == "" { // still starting
+		return false
+	}
+	for _, dir := range s.dirs {
+		if _, err := os.Stat(dir); err != nil {
+			continue
+		}
+		for _, path := range entryPaths([]string{ccsock.Account{ConfigDir: dir}.SessionsDir()}, p.cmd.Process.Pid) {
+			if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // writeStates writes the newest state to the shim until it exits.

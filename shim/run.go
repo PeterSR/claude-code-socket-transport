@@ -290,15 +290,15 @@ func newRegistry(name, cwd, sockPath string) (*registry, error) {
 	if d := pidDomain(); d != "" {
 		rec["pidDomain"] = d
 	}
-	return &registry{rec: rec, paths: entryPaths(dirs)}, nil
+	return &registry{rec: rec, paths: entryPaths(dirs, pid)}, nil
 }
 
-// entryPaths are the paths of this process's entry in the given sessions
-// directories.
-func entryPaths(dirs []string) []string {
+// entryPaths are the paths of the entry of the shim with this PID in the given
+// sessions directories.
+func entryPaths(dirs []string, pid int) []string {
 	var out []string
 	for _, dir := range dirs {
-		out = append(out, filepath.Join(dir, fmt.Sprintf("%d.json", os.Getpid())))
+		out = append(out, filepath.Join(dir, fmt.Sprintf("%d.json", pid)))
 	}
 	return out
 }
@@ -309,7 +309,7 @@ func entryPaths(dirs []string) []string {
 // shared.
 func (r *registry) move(configDirs []string) bool {
 	dirs, _ := sessionsDirs(configDirs)
-	paths := entryPaths(dirs)
+	paths := entryPaths(dirs, os.Getpid())
 	if slices.Equal(paths, r.paths) {
 		return false
 	}
@@ -327,12 +327,13 @@ func removeEntry(path string) {
 	os.Remove(path)
 }
 
-// update applies a state line and rewrites the entry if anything changed,
-// or if the last write failed.
+// update applies a state line and rewrites the entry if anything changed, if the
+// last write failed, or if a copy is gone.
 func (r *registry) update(st stateLine) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if !r.apply(st) && !r.dirty {
+	gone := func(path string) bool { _, err := os.Lstat(path); return errors.Is(err, os.ErrNotExist) }
+	if !r.apply(st) && !r.dirty && !slices.ContainsFunc(r.paths, gone) {
 		return nil
 	}
 	return r.writeLocked()

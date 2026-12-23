@@ -481,6 +481,18 @@ func TestPoolSetAccounts(t *testing.T) {
 	}
 	set("other", link)
 
+	// Somebody cleans up: the entry comes back, also when the directory went.
+	for _, path := range []string{"other/sessions/*", "other/sessions"} {
+		found, _ := filepath.Glob(filepath.Join(home, path))
+		if len(found) != 1 {
+			t.Fatalf("%s: %v", path, found)
+		}
+		if err := os.RemoveAll(found[0]); err != nil {
+			t.Fatal(err)
+		}
+		set("other", link)
+	}
+
 	// No account left: nobody to show an agent to, until there is one again.
 	pool.SetAccounts([]ccsock.Account{})
 	pool.Reconcile(specs)
