@@ -424,6 +424,72 @@ func TestPoolShowsShimsInSeveralAccounts(t *testing.T) {
 	waitFor(t, "both copies to be removed", func() bool { return statuses() == "" })
 }
 
+// TestPoolSetAccounts: a running pool takes up accounts that are added, removed
+// or switched, and its shims keep their address.
+func TestPoolSetAccounts(t *testing.T) {
+	isolate(t)
+	home := t.TempDir()
+	dir := func(name string) string {
+		d := filepath.Join(home, name)
+		if err := os.Mkdir(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		return d
+	}
+	work, personal := ccsock.Account{Name: "work", ConfigDir: dir("work")}, ccsock.Account{Name: "personal", ConfigDir: dir("personal")}
+	// files are the entries on disk by directory, whoever is asked for.
+	files := func() string {
+		var out []string
+		for _, name := range []string{"work", "personal", "other"} {
+			found, _ := filepath.Glob(filepath.Join(home, name, "sessions", "*"))
+			for range found {
+				out = append(out, name)
+			}
+		}
+		return strings.Join(out, " ")
+	}
+	pool := newTestPool(t, Options{Accounts: []ccsock.Account{work}})
+	specs := []Spec{{Name: "bot", CWD: "/x"}}
+	pool.Reconcile(specs)
+	waitFor(t, "the shim", func() bool { return pool.ReplyAddr("bot") != "" })
+	addr := pool.ReplyAddr("bot")
+
+	set := func(want string, accounts ...ccsock.Account) {
+		t.Helper()
+		pool.SetAccounts(accounts)
+		pool.Reconcile(specs)
+		waitFor(t, "entries in: "+want, func() bool { return files() == want })
+		if got := pool.ReplyAddr("bot"); got != addr {
+			t.Fatalf("the shim's address went from %q to %q", addr, got)
+		}
+	}
+	set("work personal", work, personal)
+	set("personal", personal)
+
+	// An account that is a link, led elsewhere: the list is the same.
+	dir("other")
+	link := ccsock.Account{Name: "default", ConfigDir: filepath.Join(home, "link")}
+	if err := os.Symlink("work", link.ConfigDir); err != nil {
+		t.Fatal(err)
+	}
+	set("work", link)
+	if err := os.Remove(link.ConfigDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("other", link.ConfigDir); err != nil {
+		t.Fatal(err)
+	}
+	set("other", link)
+
+	// No account left: nobody to show an agent to, until there is one again.
+	pool.SetAccounts([]ccsock.Account{})
+	pool.Reconcile(specs)
+	waitFor(t, "no shim", func() bool { return pool.Len() == 0 && files() == "" })
+	pool.SetAccounts([]ccsock.Account{work})
+	pool.Reconcile(specs)
+	waitFor(t, "a shim again", func() bool { return files() == "work" })
+}
+
 // TestPoolWithoutAccounts: a machine without Claude Code is no failure. There
 // is nobody to show an agent to, so no shim is started.
 func TestPoolWithoutAccounts(t *testing.T) {

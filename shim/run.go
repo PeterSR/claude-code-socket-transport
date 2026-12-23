@@ -10,8 +10,8 @@
 //
 // The shim binds a socket, writes the registry entry, and reports every frame
 // it receives as a JSON line on stdout. Its owner (a Pool) sends it state
-// lines on stdin (the agent's status, start time and Remote Control id),
-// which it copies into the registry entry so ListAgents shows them. Claude
+// lines on stdin (the agent's status, start time and Remote Control id, and the
+// accounts to register in), which it copies into the registry entry so ListAgents shows them. Claude
 // Code lists a Remote Control session only once when a registry entry
 // carries its id, so a shim with one stands in for that session's Remote
 // Control row. It exits, removing both files, when its stdin closes (the
@@ -30,6 +30,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -55,6 +56,14 @@ type stateLine struct {
 	Status  string `json:"status,omitempty"`  // busy | idle | shell | waiting
 	Started int64  `json:"started,omitempty"` // unix ms the agent started
 	Bridge  string `json:"bridge,omitempty"`  // the agent's Remote Control id
+	// Dirs are the config directories to register in from now on; none means
+	// those the shim was started with.
+	Dirs []string `json:"dirs,omitempty"`
+}
+
+func (a stateLine) same(b stateLine) bool {
+	return a.T == b.T && a.Status == b.Status && a.Started == b.Started && a.Bridge == b.Bridge &&
+		slices.Equal(a.Dirs, b.Dirs)
 }
 
 // ValidBridge reports whether s is a well-formed Remote Control id, the
@@ -203,10 +212,21 @@ func registryDirs() ([]string, error) {
 		}
 		return []string{resolved(dir)}, nil
 	}
-	var configDirs, out []string
+	var configDirs []string
 	if err := json.Unmarshal([]byte(list), &configDirs); err != nil {
 		return nil, fmt.Errorf("shim: reading %s: %w", configDirsEnv, err)
 	}
+	out, err := sessionsDirs(configDirs)
+	if len(out) == 0 {
+		return nil, fmt.Errorf("shim: no account to register in: %w", err)
+	}
+	return out, nil
+}
+
+// sessionsDirs returns the sessions directories of those config directories
+// that are there, and what was wrong with the others.
+func sessionsDirs(configDirs []string) ([]string, error) {
+	var out []string
 	var errs []error
 	for _, c := range configDirs {
 		dir := ccsock.Account{ConfigDir: c}.SessionsDir()
@@ -216,10 +236,7 @@ func registryDirs() ([]string, error) {
 		}
 		out = append(out, resolved(dir))
 	}
-	if len(out) == 0 {
-		return nil, fmt.Errorf("shim: no account to register in: %w", errors.Join(errs...))
-	}
-	return out, nil
+	return out, errors.Join(errs...)
 }
 
 // resolved is dir without links, so that the shim removes its entry where it
@@ -273,11 +290,41 @@ func newRegistry(name, cwd, sockPath string) (*registry, error) {
 	if d := pidDomain(); d != "" {
 		rec["pidDomain"] = d
 	}
-	r := &registry{rec: rec}
+	return &registry{rec: rec, paths: entryPaths(dirs)}, nil
+}
+
+// entryPaths are the paths of this process's entry in the given sessions
+// directories.
+func entryPaths(dirs []string) []string {
+	var out []string
 	for _, dir := range dirs {
-		r.paths = append(r.paths, filepath.Join(dir, fmt.Sprintf("%d.json", pid)))
+		out = append(out, filepath.Join(dir, fmt.Sprintf("%d.json", os.Getpid())))
 	}
-	return r, nil
+	return out
+}
+
+// move registers in these config directories instead, and reports whether that
+// changed anything. The entry is taken out of the others here, and written to
+// the new ones with the next write. Call with r.mu held, or before the entry is
+// shared.
+func (r *registry) move(configDirs []string) bool {
+	dirs, _ := sessionsDirs(configDirs)
+	paths := entryPaths(dirs)
+	if slices.Equal(paths, r.paths) {
+		return false
+	}
+	for _, path := range r.paths {
+		if !slices.Contains(paths, path) {
+			removeEntry(path)
+		}
+	}
+	r.paths = paths
+	return true
+}
+
+func removeEntry(path string) {
+	os.Remove(path + ".tmp")
+	os.Remove(path)
 }
 
 // update applies a state line and rewrites the entry if anything changed,
@@ -298,8 +345,7 @@ func (r *registry) remove() {
 	defer r.mu.Unlock()
 	r.closed = true
 	for _, path := range r.paths {
-		os.Remove(path + ".tmp")
-		os.Remove(path)
+		removeEntry(path)
 	}
 }
 
@@ -307,7 +353,7 @@ func (r *registry) remove() {
 // changed. Call with r.mu held, or before the entry is shared.
 func (r *registry) apply(st stateLine) bool {
 	now := time.Now().UnixMilli()
-	changed := false
+	changed := len(st.Dirs) > 0 && !r.closed && r.move(st.Dirs)
 	if s := shownStatus(st.Status); r.rec["status"] != s {
 		r.rec["status"], r.rec["statusUpdatedAt"] = s, now
 		changed = true

@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
+	"slices"
 	"sync"
 	"time"
 
@@ -48,7 +49,7 @@ type Options struct {
 	// one directory ccsock.ConfigDir names. Set it from ccsock.Accounts. That
 	// gives an empty list on a machine without Claude Code, and the Pool then
 	// starts no shims. An account added later is not picked up by a running
-	// Pool, so make a new one when the list has changed.
+	// Pool until it is given to SetAccounts.
 	Accounts []ccsock.Account
 	// Max caps the number of shims. Zero or less means no cap.
 	Max int
@@ -76,6 +77,7 @@ type Pool struct {
 	opt Options
 
 	mu      sync.Mutex
+	dirs    []string // the config directories of SetAccounts, nil before it is called
 	running map[string]*shimProc
 	procs   map[*shimProc]struct{} // every started shim not yet waited for, wanted or not
 	failed  map[string]*failure
@@ -164,6 +166,38 @@ func (s *Pool) Len() int {
 	return len(s.running)
 }
 
+// SetAccounts replaces Options.Accounts of a running Pool, for a program that
+// calls ccsock.Accounts again now and then. The next Reconcile applies it: every
+// shim registers in the accounts that are new and takes its entry out of those
+// that are not in the list any more. The shims keep their process and address,
+// so a reply to an earlier message still arrives. With an empty list, which is
+// not nil, they are all stopped.
+//
+// Call it also when the list is the same: a link such as ~/.claude is followed
+// again each time, so that a switch to another directory is noticed.
+//
+// It does not remove what killed shims left in an account that is new. Call
+// SweepIn for that.
+func (s *Pool) SetAccounts(accounts []ccsock.Account) {
+	if s == nil {
+		return
+	}
+	dirs := make([]string, 0, len(accounts))
+	for _, a := range accounts {
+		dirs = append(dirs, resolved(a.ConfigDir))
+	}
+	if accounts == nil {
+		dir, err := ccsock.ConfigDir()
+		if err != nil {
+			return
+		}
+		dirs = append(dirs, resolved(dir))
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.opt.Accounts, s.dirs = slices.Clone(accounts), dirs
+}
+
 // Reconcile makes the running shims match want: it starts shims that are
 // wanted but missing, updates the state shown for the others, and stops
 // shims that are no longer wanted. want is in priority order: past
@@ -176,8 +210,11 @@ func (s *Pool) Reconcile(want []Spec) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.closed || s.opt.Accounts != nil && len(s.opt.Accounts) == 0 {
+	if s.closed {
 		return
+	}
+	if s.opt.Accounts != nil && len(s.opt.Accounts) == 0 {
+		want = nil // nobody to show an agent to
 	}
 	keep := map[string]Spec{}
 	for _, a := range want {
@@ -272,12 +309,12 @@ func (s *Pool) start(a Spec) error {
 }
 
 // sendState hands a shim the agent's status, start time and Remote Control
-// id when they changed. It never blocks: a newer state replaces one the shim has not
+// id, and the accounts to register in, when they changed. It never blocks: a newer state replaces one the shim has not
 // taken yet, so a shim that stops reading costs only its own updates, never
 // the pool's lock. Call with s.mu held.
 func (s *Pool) sendState(p *shimProc, a Spec) {
-	st := stateLine{T: "state", Status: shownStatus(a.Status), Started: a.Started, Bridge: a.Bridge}
-	if st == p.sent {
+	st := stateLine{T: "state", Status: shownStatus(a.Status), Started: a.Started, Bridge: a.Bridge, Dirs: s.dirs}
+	if st.same(p.sent) {
 		return
 	}
 	select {

@@ -43,10 +43,12 @@ go get github.com/PeterSR/claude-code-socket-transport
 
 ### Upgrading from 0.4.0
 
-Nothing of this package has changed but the version of the
-[claude-code-multi-account library](https://github.com/PeterSR/claude-code-multi-account-spec) that it needs, v0.6.0.
+What a program uses of this package has not changed. It needs v0.6.0 of the
+[claude-code-multi-account library](https://github.com/PeterSR/claude-code-multi-account-spec).
 A program that uses both has to upgrade both at once: 0.4.0 does not compile with v0.6.0. That library has its own list of
 [what to change](https://github.com/PeterSR/claude-code-multi-account-spec/blob/v0.6.0/CHANGELOG.md).
+
+`shim.Pool` has a new method, `SetAccounts`, for a change of the accounts while it runs.
 
 ### Upgrading from 0.3.0
 
@@ -287,8 +289,10 @@ agent's status and start time, which ListAgents shows, and a Remote Control
 id, which makes Claude Code show the shim in place of that session's Remote
 Control row. `Options.Accounts` shows the shims to the sessions of several
 accounts; pass the same accounts to `shim.SweepIn`. On a machine without Claude Code
-that list is empty and the pool starts no shims; make a new pool when the list has
-changed. `Options.Max` caps the number of shims (zero means no cap), and
+that list is empty and the pool starts no shims. When the list can change while the
+program runs, call `ccsock.Accounts` again now and then and give the result to
+`pool.SetAccounts` before `Reconcile`: running shims move without a new address.
+`Options.Max` caps the number of shims (zero means no cap), and
 `shim.Sweep`, called at startup, removes registry entries left by the shims of
 an owner that was killed. `ParseEnvelope` unwraps the envelope around a message
 received from a session's native SendMessage.

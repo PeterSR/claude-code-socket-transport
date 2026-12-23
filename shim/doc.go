@@ -33,5 +33,5 @@
 // a real session's, and Sweep removes entries left by shims that were killed.
 //
 // To show the agents to the sessions of several accounts, set Options.Accounts
-// and call SweepIn with the same list.
+// and call SweepIn with the same list. Pool.SetAccounts changes the list later.
 package shim
