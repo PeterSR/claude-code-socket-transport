@@ -41,12 +41,19 @@ without that guarantee would defeat the point of the check.
 go get github.com/PeterSR/claude-code-socket-transport
 ```
 
+### Upgrading from 0.4.0
+
+Nothing of this package has changed but the version of the
+[claude-code-multi-account library](https://github.com/PeterSR/claude-code-multi-account-spec) that it needs, v0.6.0.
+A program that uses both has to upgrade both at once: 0.4.0 does not compile with v0.6.0. That library has its own list of
+[what to change](https://github.com/PeterSR/claude-code-multi-account-spec/blob/v0.6.0/CHANGELOG.md).
+
 ### Upgrading from 0.3.0
 
-This version needs v0.5.0 of the
+0.4.0 needs v0.5.0 of the
 [claude-code-multi-account library](https://github.com/PeterSR/claude-code-multi-account-spec).
 A program that uses both has to upgrade both at once: 0.3.0 does not compile with
-v0.5.0, and this version does not compile with an older one. Calls of the program's own
+v0.5.0, and 0.4.0 does not compile with an older one. Calls of the program's own
 to `multiaccount.SelectAccounts` need a third argument, `multiaccount.DetectOptions{}`.
 
 No function or type of this package has changed. What `Accounts()` returns has:

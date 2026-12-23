@@ -102,7 +102,7 @@ func allAccounts(in multiaccount.Inputs) ([]multiaccount.DetectedAccount, error)
 	}
 	named := map[string]bool{}
 	for _, a := range d.Unavailable {
-		if a.State == multiaccount.StateDangling || named[a.Key] {
+		if a.State == multiaccount.StateGone || named[a.Key] {
 			continue
 		}
 		named[a.Key] = true
